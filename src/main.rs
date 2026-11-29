@@ -12,7 +12,7 @@ mod startup;
 mod tray;
 mod window_ops;
 
-use crate::config::{config_modified_time, config_path, Config, LayoutMode};
+use crate::config::{config_modified_time, config_path, Config, EdgeResizeConfig, LayoutMode};
 use crate::edge_resize::{
     EdgeResizeManager, WM_ZONESNAP_FG_CHANGED, WM_ZONESNAP_HANDLE_DOWN, WM_ZONESNAP_HANDLE_UP,
 };
@@ -20,8 +20,8 @@ use crate::hook::{
     is_modifier_vk_down, HookEvent, HookMode, HookSharedState, HookThread, WM_ZONESNAP_EVENT,
 };
 use crate::hotkeys::{
-    is_mouse_vk, modifier_to_vk, optional_modifier_to_vk, HotkeyManager, HOTKEY_ACTIVATE_OVERLAY,
-    HOTKEY_OPEN_SETTINGS,
+    is_mouse_vk, modifier_to_vk, optional_modifier_to_vk, HotkeyManager, HotkeyRegResult,
+    HOTKEY_ACTIVATE_OVERLAY, HOTKEY_OPEN_SETTINGS,
 };
 use crate::monitor::{enumerate_monitors, monitor_from_point, MonitorInfo, Rect};
 use crate::overlay::{
@@ -29,7 +29,8 @@ use crate::overlay::{
     OverlayRenderState, OverlayWindow,
 };
 use crate::tray::{
-    TrayIcon, TrayMonitorLayouts, IDM_EXIT, IDM_LAYOUT_BASE, IDM_RELOAD, IDM_SETTINGS, WM_TRAYICON,
+    TrayIcon, TrayMonitorLayouts, IDM_EXIT, IDM_LAYOUT_BASE, IDM_PAUSE, IDM_RELOAD, IDM_SETTINGS,
+    WM_TRAYICON,
 };
 use crate::window_ops::{
     cancel_modal_move, clip_cursor_to_monitor, compute_resized_rect, detect_nearest_corner,
@@ -59,11 +60,12 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetAncestor,
-    GetCursorPos, GetForegroundWindow, GetMessageW, KillTimer, PostQuitMessage, RegisterClassW,
-    RegisterWindowMessageW, SetForegroundWindow, SetTimer, ShowWindow, TranslateMessage, GA_ROOT,
-    MSG, SW_RESTORE, WINDOW_EX_STYLE, WINDOW_STYLE, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowExW, FindWindowW,
+    GetAncestor, GetCursorPos, GetForegroundWindow, GetMessageW, KillTimer, PostMessageW,
+    PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, SetTimer,
+    ShowWindow, TranslateMessage, GA_ROOT, HWND_MESSAGE, MSG, SW_RESTORE, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_COMMAND, WM_CONTEXTMENU, WM_DESTROY, WM_DISPLAYCHANGE, WM_HOTKEY,
+    WM_LBUTTONDBLCLK, WM_LBUTTONUP, WM_RBUTTONUP, WM_TIMER, WNDCLASSW,
 };
 
 const TIMER_TOAST_HIDE: usize = 1;
@@ -107,6 +109,10 @@ fn cancel_overlay_idle_evict(daemon_hwnd: HWND) {
 
 pub fn reload_window_message() -> u32 {
     unsafe { RegisterWindowMessageW(w!("ZoneSnap_ReloadConfig")) }
+}
+
+pub fn open_settings_window_message() -> u32 {
+    unsafe { RegisterWindowMessageW(w!("ZoneSnap_OpenSettings")) }
 }
 
 struct MutexGuard(HANDLE);
@@ -183,6 +189,8 @@ struct DaemonState {
     last_config_mtime: Option<SystemTime>,
     monitors: Vec<MonitorInfo>,
     reload_msg: u32,
+    open_settings_msg: u32,
+    paused: bool,
     tray: Option<TrayIcon>,
     taskbar_created_msg: u32,
     tray_layout_map: Vec<(String, usize)>,
@@ -198,6 +206,7 @@ struct DaemonState {
 }
 
 impl DaemonState {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         daemon_hwnd: HWND,
         shared: Arc<HookSharedState>,
@@ -207,6 +216,7 @@ impl DaemonState {
         last_config_mtime: Option<SystemTime>,
         monitors: Vec<MonitorInfo>,
         reload_msg: u32,
+        open_settings_msg: u32,
         tray: Option<TrayIcon>,
         taskbar_created_msg: u32,
         hotkeys: HotkeyManager,
@@ -221,6 +231,8 @@ impl DaemonState {
             last_config_mtime,
             monitors,
             reload_msg,
+            open_settings_msg,
+            paused: false,
             tray,
             taskbar_created_msg,
             tray_layout_map: Vec::new(),
@@ -296,8 +308,17 @@ impl DaemonState {
 
     fn reload_config(&mut self) {
         let monitors = enumerate_monitors();
-        let cfg = Config::load_or_create(&monitors);
-        self.apply_config(cfg);
+        let res = Config::load_with_status(&monitors);
+        if let Some(err) = res.parse_error {
+            if let Some(tray) = &self.tray {
+                tray.show_balloon(
+                    "ZoneSnap — Config Error",
+                    &format!("Could not parse zones.json ({err}). Keeping defaults in memory."),
+                    true,
+                );
+            }
+        }
+        self.apply_config(res.config);
         self.last_config_mtime = config_modified_time();
     }
 
@@ -309,6 +330,37 @@ impl DaemonState {
             .or_else(config_modified_time);
         if mtime.is_some() && mtime != self.last_config_mtime {
             self.reload_config();
+        }
+    }
+
+    fn notify_hotkey_failures(&self, res: HotkeyRegResult) {
+        if res.activate_ok && res.settings_ok {
+            return;
+        }
+        let mut failed = Vec::new();
+        if !res.activate_ok {
+            failed.push(format!(
+                "Overlay ({} + {})",
+                self.config.hotkeys.activate_overlay.modifiers.join("+"),
+                self.config.hotkeys.activate_overlay.key
+            ));
+        }
+        if !res.settings_ok {
+            failed.push(format!(
+                "Settings ({} + {})",
+                self.config.hotkeys.open_settings.modifiers.join("+"),
+                self.config.hotkeys.open_settings.key
+            ));
+        }
+        if let Some(tray) = &self.tray {
+            tray.show_balloon(
+                "ZoneSnap — Hotkey Conflict",
+                &format!(
+                    "Windows could not register: {}. Another app may own that shortcut.",
+                    failed.join(", ")
+                ),
+                true,
+            );
         }
     }
 
@@ -326,20 +378,64 @@ impl DaemonState {
             optional_modifier_to_vk(&cfg.hotkeys.corner_resize_modifier),
             Ordering::Release,
         );
-        self.hotkeys.register_all(
-            self.daemon_hwnd,
-            &cfg.hotkeys.activate_overlay,
-            &cfg.hotkeys.open_settings,
-        );
+        let hk_res = if self.paused {
+            self.hotkeys.unregister_all(self.daemon_hwnd);
+            HotkeyRegResult {
+                activate_ok: true,
+                settings_ok: true,
+            }
+        } else {
+            self.hotkeys.register_all(
+                self.daemon_hwnd,
+                &cfg.hotkeys.activate_overlay,
+                &cfg.hotkeys.open_settings,
+            )
+        };
         self.config = cfg;
+        if !self.paused {
+            self.notify_hotkey_failures(hk_res);
+        }
         self.refresh_edge_resize_config();
+    }
+
+    fn toggle_pause(&mut self) {
+        self.paused = !self.paused;
+        self.shared.paused.store(self.paused, Ordering::Release);
+        if self.paused {
+            self.end_drag();
+            self.hotkeys.unregister_all(self.daemon_hwnd);
+            self.refresh_edge_resize_config();
+            if let Some(tray) = &mut self.tray {
+                tray.set_tooltip("ZoneSnap — Paused");
+            }
+        } else {
+            let hk_res = self.hotkeys.register_all(
+                self.daemon_hwnd,
+                &self.config.hotkeys.activate_overlay,
+                &self.config.hotkeys.open_settings,
+            );
+            self.notify_hotkey_failures(hk_res);
+            self.refresh_edge_resize_config();
+            if let Some(tray) = &mut self.tray {
+                tray.set_tooltip("ZoneSnap \u{2014} Portable Window Manager");
+            }
+        }
     }
 
     fn refresh_edge_resize_config(&mut self) {
         let excluded = self.config.excluded_map();
         let overlay_hwnd = self.shared.overlay_hwnd.load(Ordering::Acquire);
+        let disabled_cfg = EdgeResizeConfig {
+            enabled: false,
+            ..self.config.edge_resize.clone()
+        };
+        let cfg = if self.paused {
+            &disabled_cfg
+        } else {
+            &self.config.edge_resize
+        };
         self.edge_resize.apply_config(
-            &self.config.edge_resize,
+            cfg,
             self.daemon_hwnd,
             &self.shared,
             &mut self.monitors,
@@ -349,6 +445,9 @@ impl DaemonState {
     }
 
     fn refresh_edge_resize_target(&mut self) {
+        if self.paused {
+            return;
+        }
         let excluded = self.config.excluded_map();
         let overlay_hwnd = self.shared.overlay_hwnd.load(Ordering::Acquire);
         self.edge_resize.refresh_foreground(
@@ -1351,11 +1450,11 @@ unsafe extern "system" fn daemon_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    let (taskbar_msg, reload_msg) = DAEMON_STATE.with(|cell| {
+    let (taskbar_msg, reload_msg, open_settings_msg) = DAEMON_STATE.with(|cell| {
         cell.borrow()
             .as_ref()
-            .map(|s| (s.taskbar_created_msg, s.reload_msg))
-            .unwrap_or((0, 0))
+            .map(|s| (s.taskbar_created_msg, s.reload_msg, s.open_settings_msg))
+            .unwrap_or((0, 0, 0))
     });
     if taskbar_msg != 0 && msg == taskbar_msg {
         DAEMON_STATE.with(|cell| {
@@ -1371,6 +1470,16 @@ unsafe extern "system" fn daemon_wnd_proc(
         DAEMON_STATE.with(|cell| {
             if let Some(state) = cell.borrow_mut().as_mut() {
                 state.reload_config();
+            }
+        });
+        return LRESULT(0);
+    }
+    if open_settings_msg != 0 && msg == open_settings_msg {
+        DAEMON_STATE.with(|cell| {
+            if let Ok(mut guard) = cell.try_borrow_mut() {
+                if let Some(state) = guard.as_mut() {
+                    state.open_settings();
+                }
             }
         });
         return LRESULT(0);
@@ -1443,15 +1552,15 @@ unsafe extern "system" fn daemon_wnd_proc(
         WM_TRAYICON => {
             let ev = (lparam.0 as u32) & 0xFFFF;
             if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU {
-                let menus = DAEMON_STATE.with(|cell| {
+                let menu_data = DAEMON_STATE.with(|cell| {
                     cell.try_borrow_mut()
                         .ok()
-                        .and_then(|mut g| g.as_mut().map(|s| s.prepare_tray_menu()))
+                        .and_then(|mut g| g.as_mut().map(|s| (s.prepare_tray_menu(), s.paused)))
                 });
-                if let Some(menus) = menus {
-                    TrayIcon::show_context_menu(hwnd, &menus);
+                if let Some((menus, paused)) = menu_data {
+                    TrayIcon::show_context_menu(hwnd, &menus, paused);
                 }
-            } else if ev == WM_LBUTTONDBLCLK {
+            } else if ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK {
                 DAEMON_STATE.with(|cell| {
                     if let Ok(mut guard) = cell.try_borrow_mut() {
                         if let Some(state) = guard.as_mut() {
@@ -1489,6 +1598,15 @@ unsafe extern "system" fn daemon_wnd_proc(
                         if let Ok(mut guard) = cell.try_borrow_mut() {
                             if let Some(state) = guard.as_mut() {
                                 state.reload_config();
+                            }
+                        }
+                    });
+                }
+                IDM_PAUSE => {
+                    DAEMON_STATE.with(|cell| {
+                        if let Ok(mut guard) = cell.try_borrow_mut() {
+                            if let Some(state) = guard.as_mut() {
+                                state.toggle_pause();
                             }
                         }
                     });
@@ -1602,6 +1720,7 @@ fn main() {
     }
 
     let reload_msg = reload_window_message();
+    let open_settings_msg = open_settings_window_message();
     if args.iter().any(|a| a == "--settings") {
         gui::run_settings_window(reload_msg);
         return;
@@ -1615,6 +1734,22 @@ fn main() {
     };
     let _mutex_guard = MutexGuard(handle);
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        unsafe {
+            let mut daemon_hwnd = FindWindowW(w!("ZoneSnap_Daemon_MsgWindow"), PCWSTR::null())
+                .unwrap_or_default();
+            if daemon_hwnd.0.is_null() {
+                daemon_hwnd = FindWindowExW(
+                    HWND_MESSAGE,
+                    HWND::default(),
+                    w!("ZoneSnap_Daemon_MsgWindow"),
+                    PCWSTR::null(),
+                )
+                .unwrap_or_default();
+            }
+            if !daemon_hwnd.0.is_null() {
+                let _ = PostMessageW(daemon_hwnd, open_settings_msg, WPARAM(0), LPARAM(0));
+            }
+        }
         return;
     }
 
@@ -1625,10 +1760,11 @@ fn main() {
         return;
     };
 
-    let cfg = Config::load_or_create(&monitors);
+    let load_res = Config::load_with_status(&monitors);
+    let cfg = load_res.config;
     let last_mtime = config_modified_time();
     let mut hotkeys = HotkeyManager::new();
-    hotkeys.register_all(
+    let hk_res = hotkeys.register_all(
         daemon_hwnd,
         &cfg.hotkeys.activate_overlay,
         &cfg.hotkeys.open_settings,
@@ -1668,11 +1804,25 @@ fn main() {
             last_mtime,
             monitors,
             reload_msg,
+            open_settings_msg,
             tray,
             taskbar_created_msg,
             hotkeys,
         );
         st.refresh_edge_resize_config();
+        st.notify_hotkey_failures(hk_res);
+        if let Some(err) = &load_res.parse_error {
+            if let Some(tray) = &st.tray {
+                tray.show_balloon(
+                    "ZoneSnap — Config Error",
+                    &format!("Could not parse zones.json ({err}). Running with defaults."),
+                    true,
+                );
+            }
+        }
+        if load_res.created_new {
+            st.open_settings();
+        }
         *cell.borrow_mut() = Some(st);
     });
 

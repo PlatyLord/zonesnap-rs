@@ -502,6 +502,13 @@ pub fn config_modified_time() -> Option<SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
 }
 
+#[derive(Debug, Clone)]
+pub struct ConfigLoadResult {
+    pub config: Config,
+    pub parse_error: Option<String>,
+    pub created_new: bool,
+}
+
 impl Config {
     pub fn ensure_monitors(&mut self, monitors: &[MonitorInfo]) -> bool {
         let mut changed = false;
@@ -533,35 +540,68 @@ impl Config {
         changed
     }
 
-    pub fn load_or_create(monitors: &[MonitorInfo]) -> Self {
+    pub fn load_with_status(monitors: &[MonitorInfo]) -> ConfigLoadResult {
         match config_path() {
-            Ok(path) => Self::load_or_create_at(&path, monitors),
-            Err(_) => {
-                let mut cfg = Self::default();
-                cfg.ensure_monitors(monitors);
-                cfg
+            Ok(path) => Self::load_with_status_at(&path, monitors),
+            Err(e) => {
+                let mut config = Self::default();
+                config.ensure_monitors(monitors);
+                ConfigLoadResult {
+                    config,
+                    parse_error: Some(format!("Could not resolve config path: {e}")),
+                    created_new: false,
+                }
             }
         }
     }
 
-    pub fn load_or_create_at(path: &Path, monitors: &[MonitorInfo]) -> Self {
+    pub fn load_with_status_at(path: &Path, monitors: &[MonitorInfo]) -> ConfigLoadResult {
         if path.exists() {
-            if let Ok(raw) = std::fs::read_to_string(path) {
-                if let Ok(mut cfg) = serde_json::from_str::<Config>(&raw) {
-                    cfg.ensure_monitors(monitors);
-                    return cfg;
+            match std::fs::read_to_string(path) {
+                Ok(raw) => match serde_json::from_str::<Config>(&raw) {
+                    Ok(mut config) => {
+                        config.ensure_monitors(monitors);
+                        return ConfigLoadResult {
+                            config,
+                            parse_error: None,
+                            created_new: false,
+                        };
+                    }
+                    Err(e) => {
+                        let mut config = Self::default();
+                        config.ensure_monitors(monitors);
+                        return ConfigLoadResult {
+                            config,
+                            parse_error: Some(format!("Invalid JSON in zones.json: {e}")),
+                            created_new: false,
+                        };
+                    }
+                },
+                Err(e) => {
+                    let mut config = Self::default();
+                    config.ensure_monitors(monitors);
+                    return ConfigLoadResult {
+                        config,
+                        parse_error: Some(format!("Could not read zones.json: {e}")),
+                        created_new: false,
+                    };
                 }
             }
-            // Existing file could not be read or parsed; return in-memory defaults without overwriting disk.
-            let mut cfg = Self::default();
-            cfg.ensure_monitors(monitors);
-            return cfg;
         }
 
-        let mut cfg = Self::default();
-        cfg.ensure_monitors(monitors);
-        let _ = cfg.save_at(path);
-        cfg
+        let mut config = Self::default();
+        config.ensure_monitors(monitors);
+        let _ = config.save_at(path);
+        ConfigLoadResult {
+            config,
+            parse_error: None,
+            created_new: true,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn load_or_create_at(path: &Path, monitors: &[MonitorInfo]) -> Self {
+        Self::load_with_status_at(path, monitors).config
     }
 
     pub fn save(&self) -> io::Result<()> {
@@ -789,5 +829,36 @@ mod tests {
         assert!(serialized.contains(r#""allow_titlebar_snap""#));
         let round_trip: Vec<ExcludedAppRule> = serde_json::from_str(&serialized).unwrap();
         assert_eq!(parsed, round_trip);
+    }
+
+    #[test]
+    fn load_with_status_reports_created_new_and_malformed_json_without_overwriting() {
+        let dir = std::env::temp_dir().join(format!(
+            "zonesnap_status_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("zones.json");
+        let _ = std::fs::remove_file(&path);
+
+        let monitors = vec![sample_monitor()];
+        let first = Config::load_with_status_at(&path, &monitors);
+        assert!(first.created_new);
+        assert!(first.parse_error.is_none());
+        assert!(path.exists());
+
+        let second = Config::load_with_status_at(&path, &monitors);
+        assert!(!second.created_new);
+        assert!(second.parse_error.is_none());
+
+        let broken = "{ not valid json !!!";
+        std::fs::write(&path, broken).unwrap();
+        let failed = Config::load_with_status_at(&path, &monitors);
+        assert!(!failed.created_new);
+        assert!(failed.parse_error.is_some());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), broken);
+
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_dir(&dir);
     }
 }

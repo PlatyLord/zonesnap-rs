@@ -17,9 +17,15 @@ pub struct HotkeySpec {
 
 impl HotkeySpec {
     pub fn to_win32(&self) -> Option<(HOT_KEY_MODIFIERS, u32)> {
+        if self.modifiers.is_empty() {
+            return None;
+        }
         let mut mods = MOD_NOREPEAT;
         for m in &self.modifiers {
             mods |= parse_modifier_str(m)?;
+        }
+        if mods == MOD_NOREPEAT {
+            return None;
         }
         let vk = parse_vk_str(&self.key)?;
         Some((mods, vk))
@@ -95,6 +101,12 @@ pub fn optional_modifier_to_vk(s: &str) -> i32 {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HotkeyRegResult {
+    pub activate_ok: bool,
+    pub settings_ok: bool,
+}
+
 pub struct HotkeyManager {
     registered_ids: Vec<i32>,
 }
@@ -106,22 +118,35 @@ impl HotkeyManager {
         }
     }
 
-    pub fn register_all(&mut self, hwnd: HWND, activate: &HotkeySpec, settings: &HotkeySpec) {
+    pub fn register_all(
+        &mut self,
+        hwnd: HWND,
+        activate: &HotkeySpec,
+        settings: &HotkeySpec,
+    ) -> HotkeyRegResult {
         self.unregister_all(hwnd);
 
+        let mut activate_ok = false;
         if let Some((mods, vk)) = activate.to_win32() {
             unsafe {
                 if RegisterHotKey(hwnd, HOTKEY_ACTIVATE_OVERLAY, mods, vk).is_ok() {
                     self.registered_ids.push(HOTKEY_ACTIVATE_OVERLAY);
+                    activate_ok = true;
                 }
             }
         }
+        let mut settings_ok = false;
         if let Some((mods, vk)) = settings.to_win32() {
             unsafe {
                 if RegisterHotKey(hwnd, HOTKEY_OPEN_SETTINGS, mods, vk).is_ok() {
                     self.registered_ids.push(HOTKEY_OPEN_SETTINGS);
+                    settings_ok = true;
                 }
             }
+        }
+        HotkeyRegResult {
+            activate_ok,
+            settings_ok,
         }
     }
 
@@ -189,5 +214,11 @@ mod tests {
         assert!(shift_spec.uses_modifier_vk(VK_SHIFT.0 as i32));
         assert!(shift_spec.uses_modifier_vk(VK_MENU.0 as i32));
         assert!(!shift_spec.uses_modifier_vk(VK_CONTROL.0 as i32));
+
+        let no_mod_spec = HotkeySpec {
+            modifiers: Vec::new(),
+            key: "Z".to_string(),
+        };
+        assert_eq!(no_mod_spec.to_win32(), None);
     }
 }

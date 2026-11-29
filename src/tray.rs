@@ -7,7 +7,8 @@ use windows::Win32::Graphics::Gdi::{
     BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP, HDC, HGDIOBJ,
 };
 use windows::Win32::UI::Shell::{
-    Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIIF_WARNING,
+    NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
@@ -20,6 +21,7 @@ pub const WM_TRAYICON: u32 = WM_APP + 20;
 pub const IDM_SETTINGS: usize = 1001;
 pub const IDM_RELOAD: usize = 1002;
 pub const IDM_EXIT: usize = 1003;
+pub const IDM_PAUSE: usize = 1004;
 pub const IDM_LAYOUT_BASE: usize = 2000;
 
 pub struct TrayMonitorLayouts {
@@ -112,6 +114,38 @@ impl TrayIcon {
         }
     }
 
+    pub fn set_tooltip(&mut self, text: &str) {
+        self.nid.szTip.fill(0);
+        let tip: Vec<u16> = text.encode_utf16().collect();
+        let copy_len = tip.len().min(self.nid.szTip.len() - 1);
+        self.nid.szTip[..copy_len].copy_from_slice(&tip[..copy_len]);
+        self.nid.uFlags = NIF_TIP;
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &self.nid);
+        }
+        self.nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    }
+
+    pub fn show_balloon(&self, title: &str, body: &str, warning: bool) {
+        let mut nid = self.nid;
+        nid.uFlags = NIF_INFO;
+        nid.szInfoTitle.fill(0);
+        nid.szInfo.fill(0);
+
+        let w_title: Vec<u16> = title.encode_utf16().collect();
+        let title_len = w_title.len().min(nid.szInfoTitle.len() - 1);
+        nid.szInfoTitle[..title_len].copy_from_slice(&w_title[..title_len]);
+
+        let w_body: Vec<u16> = body.encode_utf16().collect();
+        let body_len = w_body.len().min(nid.szInfo.len() - 1);
+        nid.szInfo[..body_len].copy_from_slice(&w_body[..body_len]);
+
+        nid.dwInfoFlags = if warning { NIIF_WARNING } else { NIIF_INFO };
+        unsafe {
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+        }
+    }
+
     unsafe fn populate_monitor_submenu(sub: HMENU, items: &[(usize, String, bool)]) {
         for (cmd_id, name, active) in items {
             let wname = to_wide_null(name);
@@ -120,7 +154,7 @@ impl TrayIcon {
         }
     }
 
-    pub fn show_context_menu(hwnd: HWND, monitor_menus: &[TrayMonitorLayouts]) {
+    pub fn show_context_menu(hwnd: HWND, monitor_menus: &[TrayMonitorLayouts], paused: bool) {
         unsafe {
             let Ok(menu) = CreatePopupMenu() else {
                 return;
@@ -168,6 +202,8 @@ impl TrayIcon {
                 w!("Configure Zones & Settings"),
             );
             let _ = AppendMenuW(menu, MF_STRING, IDM_RELOAD, w!("Reload zones.json"));
+            let pause_flags = MF_STRING | if paused { MF_CHECKED } else { MF_UNCHECKED };
+            let _ = AppendMenuW(menu, pause_flags, IDM_PAUSE, w!("Pause ZoneSnap"));
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
             let _ = AppendMenuW(menu, MF_STRING, IDM_EXIT, w!("Exit"));
 

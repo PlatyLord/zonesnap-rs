@@ -75,6 +75,7 @@ pub enum HookEvent {
 
 pub struct HookSharedState {
     mode: AtomicU8,
+    pub paused: AtomicBool,
     pub move_mod_vk: AtomicI32,
     pub lock_mod_vk: AtomicI32,
     pub corner_mod_vk: AtomicI32,
@@ -106,6 +107,7 @@ impl HookSharedState {
     pub fn new(daemon_hwnd: isize, excluded: HashMap<String, ExclusionMode>) -> Self {
         Self {
             mode: AtomicU8::new(HookMode::Idle as u8),
+            paused: AtomicBool::new(false),
             move_mod_vk: AtomicI32::new(VK_MENU.0 as i32),
             lock_mod_vk: AtomicI32::new(VK_CONTROL.0 as i32),
             corner_mod_vk: AtomicI32::new(VK_SHIFT.0 as i32),
@@ -346,6 +348,10 @@ unsafe extern "system" fn mouse_hook_proc(ncode: i32, wparam: WPARAM, lparam: LP
         return CallNextHookEx(HHOOK::default(), ncode, wparam, lparam);
     };
 
+    if ctx.state.paused.load(Ordering::Relaxed) {
+        return CallNextHookEx(HHOOK::default(), ncode, wparam, lparam);
+    }
+
     let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
     const LLMHF_INJECTED: u32 = 0x0000_0001;
     if (info.flags & LLMHF_INJECTED) != 0 {
@@ -540,6 +546,10 @@ unsafe extern "system" fn keyboard_hook_proc(
     let Some(ctx) = HOOK_CTX.get() else {
         return CallNextHookEx(HHOOK::default(), ncode, wparam, lparam);
     };
+
+    if ctx.state.paused.load(Ordering::Relaxed) {
+        return CallNextHookEx(HHOOK::default(), ncode, wparam, lparam);
+    }
 
     let info = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
     const LLKHF_INJECTED: u32 = 0x0000_0010;

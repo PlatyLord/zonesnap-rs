@@ -647,13 +647,20 @@ struct SettingsApp {
     about_avatar_tex: Option<egui::TextureHandle>,
     status_msg: Option<String>,
     status_is_error: bool,
+    config_parse_error: Option<String>,
+    confirm_overwrite_broken: bool,
     reload_msg: u32,
     startup_status: StartupStatus,
     startup_feedback: Option<(String, bool)>,
 }
 
 impl SettingsApp {
-    fn new(config: Config, monitors: Vec<MonitorInfo>, reload_msg: u32) -> Self {
+    fn new(
+        config: Config,
+        monitors: Vec<MonitorInfo>,
+        reload_msg: u32,
+        config_parse_error: Option<String>,
+    ) -> Self {
         let selected_monitor_key = monitors
             .iter()
             .find(|m| m.is_primary)
@@ -692,6 +699,8 @@ impl SettingsApp {
             about_avatar_tex: None,
             status_msg: None,
             status_is_error: false,
+            config_parse_error,
+            confirm_overwrite_broken: false,
             reload_msg,
             startup_status,
             startup_feedback: None,
@@ -703,12 +712,22 @@ impl SettingsApp {
     }
 
     fn save_and_notify_daemon(&mut self) -> bool {
+        if self.config_parse_error.is_some() && !self.confirm_overwrite_broken {
+            self.status_is_error = true;
+            self.status_msg = Some(
+                "Refusing to overwrite malformed zones.json. Check 'Allow Overwrite' in the banner above first."
+                    .to_string(),
+            );
+            return false;
+        }
         let path_str = config_path()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|_| "zones.json".to_string());
         match self.config.save() {
             Ok(()) => {
                 self.saved_config = self.config.clone();
+                self.config_parse_error = None;
+                self.confirm_overwrite_broken = false;
                 self.status_is_error = false;
                 let mut reloaded = false;
                 unsafe {
@@ -745,10 +764,19 @@ impl SettingsApp {
 
     fn reload_from_disk(&mut self) {
         self.monitors = enumerate_monitors();
-        self.config = Config::load_or_create(&self.monitors);
+        let res = Config::load_with_status(&self.monitors);
+        self.config = res.config;
         self.saved_config = self.config.clone();
+        self.config_parse_error = res.parse_error;
+        self.confirm_overwrite_broken = false;
         self.edge_handle_hex = format_hex_rgb(self.config.edge_resize.handle_color);
-        self.status_is_error = false;
+        if self.config_parse_error.is_some() {
+            self.status_is_error = true;
+            self.status_msg = Some("zones.json has a syntax error; loaded defaults in memory.".to_string());
+        } else {
+            self.status_is_error = false;
+            self.status_msg = Some("Reloaded configuration from zones.json.".to_string());
+        }
         if !self.config.monitors.contains_key(&self.selected_monitor_key) {
             if let Some(first) = self.config.monitors.keys().next().cloned() {
                 self.selected_monitor_key = first;
@@ -763,7 +791,6 @@ impl SettingsApp {
         self.selected_zone_idx = Some(0);
         self.applied_gui_scale = self.config.appearance.gui_scale.clamp(0.85, 1.75);
         self.applied_theme = None;
-        self.status_msg = Some("Reloaded configuration from zones.json.".to_string());
     }
 
     fn snap_val(&self, v: f32) -> f32 {
@@ -1913,7 +1940,8 @@ impl SettingsApp {
                         .modifiers
                         .iter()
                         .any(|s| s.eq_ignore_ascii_case(m));
-                    if ui.checkbox(&mut present, m).changed() {
+                    let can_uncheck = !present || spec.modifiers.len() > 1;
+                    if ui.add_enabled(can_uncheck, egui::Checkbox::new(&mut present, m)).changed() {
                         spec.modifiers.retain(|s| !s.eq_ignore_ascii_case(m));
                         if present {
                             spec.modifiers.push(m.to_string());
@@ -1957,6 +1985,19 @@ impl SettingsApp {
                     "Launches or brings this Settings & Visual Zone Editor window to the front.",
                     &mut self.config.hotkeys.open_settings,
                 );
+                if let (Some(a), Some(b)) = (
+                    self.config.hotkeys.activate_overlay.to_win32(),
+                    self.config.hotkeys.open_settings.to_win32(),
+                ) {
+                    if a == b {
+                        ui.add_space(4.0);
+                        let warn_col = theme_palette(self.config.appearance.gui_theme).warn;
+                        ui.colored_label(
+                            warn_col,
+                            "Warning: Activate Zone Overlay and Open Settings use the same shortcut — one will fail to register.",
+                        );
+                    }
+                }
                 ui.add_space(8.0);
                 ui.group(|ui| {
                     ui.label(egui::RichText::new("Mouse Drag Modifiers").strong());
@@ -2905,11 +2946,42 @@ impl eframe::App for SettingsApp {
             ui.add_space(4.0);
         });
 
-        egui::CentralPanel::default().show(ctx, |ui| match self.tab {
-            SettingsTab::Layouts => self.render_layouts_tab(ui),
-            SettingsTab::Hotkeys => self.render_hotkeys_tab(ui),
-            SettingsTab::Appearance => self.render_appearance_tab(ui),
-            SettingsTab::About => self.render_about_tab(ui),
+        egui::CentralPanel::default().show(ctx, |ui| {
+            if let Some(err) = self.config_parse_error.clone() {
+                let warn_fill = Color32::from_rgba_unmultiplied(
+                    palette.warn.r(),
+                    palette.warn.g(),
+                    palette.warn.b(),
+                    28,
+                );
+                egui::Frame::none()
+                    .fill(warn_fill)
+                    .stroke(Stroke::new(1.0_f32, palette.warn))
+                    .rounding(6.0)
+                    .inner_margin(egui::Margin::symmetric(10.0, 6.0))
+                    .show(ui, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.colored_label(
+                                palette.warn,
+                                format!("Warning: {err}. Using defaults without overwriting zones.json."),
+                            );
+                            if ui.button("Open Config Folder").clicked() {
+                                if let Err(e) = open_config_folder() {
+                                    self.status_msg = Some(e);
+                                    self.status_is_error = true;
+                                }
+                            }
+                            ui.checkbox(&mut self.confirm_overwrite_broken, "Allow Overwrite on Save");
+                        });
+                    });
+                ui.add_space(6.0);
+            }
+            match self.tab {
+                SettingsTab::Layouts => self.render_layouts_tab(ui),
+                SettingsTab::Hotkeys => self.render_hotkeys_tab(ui),
+                SettingsTab::Appearance => self.render_appearance_tab(ui),
+                SettingsTab::About => self.render_about_tab(ui),
+            }
         });
     }
 }
@@ -2953,7 +3025,9 @@ pub fn run_settings_window(reload_msg: u32) {
     }
 
     let monitors = enumerate_monitors();
-    let config = Config::load_or_create(&monitors);
+    let load_res = Config::load_with_status(&monitors);
+    let config = load_res.config;
+    let parse_error = load_res.parse_error;
     let default_size = compute_default_settings_size(&monitors, config.appearance.gui_scale);
 
     let options = eframe::NativeOptions {
@@ -2997,7 +3071,7 @@ pub fn run_settings_window(reload_msg: u32) {
             apply_theme(&cc.egui_ctx, config.appearance.gui_theme);
             cc.egui_ctx
                 .set_zoom_factor(config.appearance.gui_scale.clamp(0.85, 1.75));
-            Ok(Box::new(SettingsApp::new(config, monitors, reload_msg)))
+            Ok(Box::new(SettingsApp::new(config, monitors, reload_msg, parse_error)))
         }),
     );
 }
