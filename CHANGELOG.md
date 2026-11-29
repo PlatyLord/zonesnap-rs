@@ -2,6 +2,19 @@
 
 All notable changes to ZoneSnap are documented in this file.
 
+## [v1.4.1] - 2026-11-29
+
+**Goal:** Fix stuck `Shift` zone-merging when remapping the overlay hotkey to `Shift`, harden modifier state tracking across remapped hotkeys, and make `2×2` nearest-corner resizing the toggleable default.
+
+### Changed
+- **Default `2×2` Nearest-Corner Resize with Toggleable `3×3` Preference:** `Move/Resize + Right-Drag` now defaults to **Nearest Corner (`2×2`)** resizing, while holding the alternate resize modifier (default `Shift`) switches to **Edge & Corner (`3×3`)**. Added a **Default Right-Drag Resize** toggle under **Shortcuts & Modifiers** (`hotkeys.resize_corner_default` in `zones.json`, default `true`) and made all modifier labels and the live shortcuts reference table adapt dynamically.
+
+### Fixed
+- **Stuck `Shift` Zone-Merge on Remapped Hotkeys:** Opening the zone overlay via a hotkey containing `Shift` (or handing off from a `Shift`-based Move drag) no longer latches `Shift` merge mode on launch. Once `Shift` is released, pressing `Shift` fresh while the overlay is open still merges zones normally.
+- **Modifier Key-Up & Pre-Held Sync:** Fixed the low-level keyboard hook's `WM_KEYUP` detection for Left/Right `Shift`, `Ctrl`, `Alt`, and `Win` pairs, synced modifier states on drag/overlay entry (preventing stuck `Ctrl` monitor-lock when held before dragging or false locks from hotkey key-repeat), and avoided immediately locking the cursor if Move/Resize and Monitor-Lock share the same key.
+
+---
+
 ## [v1.4.0] - 2026-11-28
 
 **Goal:** Add opt-in Windows startup support (Standard or Administrator), make the Visual Zone Editor clearer and easier to use on launch, and rewrite the README in plain English.
