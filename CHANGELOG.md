@@ -2,6 +2,32 @@
 
 All notable changes to ZoneSnap are documented in this file.
 
+## [v1.6.0] - 2026-11-29
+
+**Goal:** Polish the first-time and daily user experience across onboarding, tray controls, HiDPI overlay rendering, Dynamic Grid responsiveness, Visual Zone Editor ergonomics, and safety guards—while keeping idle RAM around ~1–3 MB and zero external dependencies.
+
+### Added
+- **First-Run Onboarding & Single-Instance Focus:** Automatically opens **Settings & Visual Zone Editor** on first launch when `zones.json` is created; launching `zonesnap.exe` again when already running focuses or opens Settings instead of exiting silently.
+- **Tray Left-Click & Pause Toggle:** Single left-clicking the tray icon opens Settings, while right-clicking opens the context menu with a new **Pause ZoneSnap** toggle (bypasses mouse/keyboard hooks, unregisters hotkeys, suspends expanded resize borders, and updates the tray tooltip).
+- **Keyboard `1`–`9` & `Enter` Zone Snapping:** When the overlay is opened with `Win + Alt + Z`, press `1`–`9` (top row or numpad) to snap immediately to Custom Zones 1–9, or `Enter` to confirm the highlighted selection.
+- **Zone Editor Undo, Cursors & Selection Chips:** Added bounded `Ctrl + Z` undo (`25` snapshots) and a toolbar **Undo** button, directional resize/grab/crosshair hover cursors, `Delete`/`Backspace` removal for the selected zone, `[1] [2] ...` zone selector chips, and percentage (`0.0%–100.0%`) labels and numeric inputs.
+- **Unsaved Changes Close Prompt:** Closing Settings with `X` while edits are unsaved now prompts to **Save & Close**, **Discard & Close**, or **Cancel**.
+- **Running-App Picker & `.exe` Normalization:** Added an on-demand **Pick Running App...** dropdown, `Enter`-to-add, and automatic `.exe` suffix normalization under **Excluded Applications**.
+- **Friendly Monitor Names:** Tray menus and Settings now display clean monitor labels (e.g. `Display 1 — <Model>`) while keeping `zones.json` profile keys 100% backwards-compatible.
+- **Hotkey Conflict & Malformed Config Alerts:** Warns via tray balloon when Windows rejects a global hotkey registration or when `zones.json` has invalid JSON (with a Settings warning banner and explicit overwrite confirmation before replacing a malformed file).
+
+### Performance
+- **Faster Dynamic Grid Sweeps:** Added dirty-rectangle DIB restoration (`restore_rect_from_base`), partial DWM surface uploads via `UpdateLayeredWindowIndirect` (`prcDirty`), a zero-allocation `render()` early-out check, and a single-`OpenProcess` combined exclusion + UIPI elevation check.
+
+### Fixed & Changed
+- **Click-and-Drag Dynamic Grid (`Win + Alt + Z`):** Opening Dynamic Grid via hotkey now previews the cell under your cursor and lets you click-and-drag to span any rectangle (or single-click for one cell) instead of locking the anchor on open.
+- **Smooth Standard-Drag Unsnap:** Restores pre-snap window dimensions as soon as a standard title-bar drag starts rather than jumping on mouse release.
+- **HiDPI Overlay Scaling & Trigger Badge Cleanup:** Scaled overlay fonts, pills, strokes, gaps, and the shared-border merge threshold by monitor DPI (`dpi_x / 96.0`), added dark backing pills behind standard zone numbers for contrast, and removed the redundant center badge on Custom Trigger zones.
+- **UIPI Elevation Guard & Hotkey Safety:** Elevated windows are cleanly ignored on `Alt+Drag`, `Alt+Resize`, and `Win+Alt+Z` when running as Standard; modifier-less global hotkeys are disallowed and duplicate bindings show a warning.
+- **UI & Copy Polish:** Replaced the missing `●` footer glyph with a painted indicator dot, aligned the **Grab Padding** slider (`4`–`32` px) with documentation, interpolated the active `move_resize_modifier` into the Drag-to-Top checkbox label, and avoided corner-tag overlap with zone pills.
+
+---
+
 ## [v1.5.0] - 2026-11-29
 
 **Goal:** Add per-app granular exclusion modes so you can block `Alt`/mouse gestures in specific apps (like creative tools) while still snapping them by their title bar, with zero added memory overhead.
