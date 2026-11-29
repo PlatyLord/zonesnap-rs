@@ -5,6 +5,7 @@ use crate::config::{
 use crate::hotkeys::{is_mouse_vk, modifier_to_vk, HotkeySpec};
 use crate::monitor::{enumerate_monitors, MonitorInfo};
 use crate::startup::{self, StartupMode, StartupStatus};
+use crate::window_ops::enumerate_running_window_exes;
 use eframe::egui::{self, Color32, Pos2, Rect as EguiRect, Sense, Stroke, Vec2};
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, HANDLE, HWND, LPARAM, WPARAM};
@@ -16,6 +17,18 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const SETTINGS_TITLE: &str = "ZoneSnap \u{2014} Settings & Zone Editor";
 const REPO_URL: &str = "https://github.com/PlatyLord/zonesnap-rs";
+
+pub fn normalize_exe_input(raw: &str) -> String {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.contains('.') {
+        trimmed
+    } else {
+        format!("{trimmed}.exe")
+    }
+}
 
 fn parse_gui_scale_input(s: &str) -> Option<f64> {
     let cleaned = s.trim().trim_end_matches('%').trim();
@@ -249,12 +262,13 @@ fn place_corner_tag(
     tag_size: Vec2,
     target_rect: EguiRect,
     canvas_rect: EguiRect,
+    avoid: &[EguiRect],
 ) -> EguiRect {
     let bounds = canvas_rect.shrink(4.0);
     let inside = target_rect.width() >= tag_size.x + 28.0
         && target_rect.height() >= tag_size.y * 2.0 + 36.0;
 
-    let raw_min = if inside {
+    let primary = if inside {
         if is_top_left {
             Pos2::new(target_rect.left() + 10.0, target_rect.top() + 10.0)
         } else {
@@ -277,8 +291,34 @@ fn place_corner_tag(
     let min_y = bounds.top();
     let max_y = (bounds.bottom() - tag_size.y).max(min_y);
 
-    let clamped_min = Pos2::new(raw_min.x.clamp(min_x, max_x), raw_min.y.clamp(min_y, max_y));
-    EguiRect::from_min_size(clamped_min, tag_size)
+    let step_y = tag_size.y + 8.0;
+    let step_x = tag_size.x + 8.0;
+    let candidates = [
+        primary,
+        Pos2::new(primary.x, primary.y + if is_top_left { step_y } else { -step_y }),
+        Pos2::new(primary.x + if is_top_left { step_x } else { -step_x }, primary.y),
+        Pos2::new(primary.x, primary.y + if is_top_left { -step_y } else { step_y }),
+        Pos2::new(primary.x + if is_top_left { -step_x } else { step_x }, primary.y),
+    ];
+
+    let mut best_rect = EguiRect::from_min_size(
+        Pos2::new(primary.x.clamp(min_x, max_x), primary.y.clamp(min_y, max_y)),
+        tag_size,
+    );
+    let mut best_area = f32::INFINITY;
+    for pos in candidates {
+        let clamped_min = Pos2::new(pos.x.clamp(min_x, max_x), pos.y.clamp(min_y, max_y));
+        let cand = EguiRect::from_min_size(clamped_min, tag_size);
+        let overlap: f32 = avoid.iter().map(|r| rect_overlap_area(cand, *r)).sum();
+        if overlap <= 0.0 {
+            return cand;
+        }
+        if overlap < best_area {
+            best_area = overlap;
+            best_rect = cand;
+        }
+    }
+    best_rect
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -649,9 +689,26 @@ struct SettingsApp {
     status_is_error: bool,
     config_parse_error: Option<String>,
     confirm_overwrite_broken: bool,
+    undo_stack: Vec<Config>,
+    drag_start_snapshot: Option<Config>,
+    show_close_confirm: bool,
+    allow_close: bool,
+    running_apps_cache: Vec<String>,
     reload_msg: u32,
     startup_status: StartupStatus,
     startup_feedback: Option<(String, bool)>,
+}
+
+const MAX_UNDO_HISTORY: usize = 25;
+
+fn push_undo_to_vec(stack: &mut Vec<Config>, snap: Config) {
+    if stack.last() == Some(&snap) {
+        return;
+    }
+    if stack.len() >= MAX_UNDO_HISTORY {
+        stack.remove(0);
+    }
+    stack.push(snap);
 }
 
 impl SettingsApp {
@@ -701,10 +758,51 @@ impl SettingsApp {
             status_is_error: false,
             config_parse_error,
             confirm_overwrite_broken: false,
+            undo_stack: Vec::new(),
+            drag_start_snapshot: None,
+            show_close_confirm: false,
+            allow_close: false,
+            running_apps_cache: Vec::new(),
             reload_msg,
             startup_status,
             startup_feedback: None,
         }
+    }
+
+    fn push_undo_snapshot(&mut self, snap: Config) {
+        push_undo_to_vec(&mut self.undo_stack, snap);
+    }
+
+    fn undo_last_edit(&mut self) -> bool {
+        let Some(prev) = self.undo_stack.pop() else {
+            return false;
+        };
+        self.config = prev;
+        self.edge_handle_hex = format_hex_rgb(self.config.edge_resize.handle_color);
+        self.applied_gui_scale = self.config.appearance.gui_scale.clamp(0.85, 1.75);
+        self.canvas_drag = CanvasDrag::None;
+        if !self.config.monitors.contains_key(&self.selected_monitor_key) {
+            if let Some(first) = self.config.monitors.keys().next().cloned() {
+                self.selected_monitor_key = first;
+            }
+        }
+        if let Some(prof) = self.config.monitors.get(&self.selected_monitor_key) {
+            self.selected_layout_idx = self
+                .selected_layout_idx
+                .min(prof.layouts.len().saturating_sub(1));
+            if let Some(layout) = prof.layouts.get(self.selected_layout_idx) {
+                if let LayoutMode::CustomZones { zones } = &layout.mode {
+                    self.selected_zone_idx = if zones.is_empty() {
+                        None
+                    } else {
+                        Some(self.selected_zone_idx.unwrap_or(0).min(zones.len() - 1))
+                    };
+                }
+            }
+        }
+        self.status_is_error = false;
+        self.status_msg = Some("Undid last edit.".to_string());
+        true
     }
 
     fn has_unsaved_changes(&self) -> bool {
@@ -789,6 +887,8 @@ impl SettingsApp {
             .map(|p| p.active_layout_index)
             .unwrap_or(0);
         self.selected_zone_idx = Some(0);
+        self.undo_stack.clear();
+        self.drag_start_snapshot = None;
         self.applied_gui_scale = self.config.appearance.gui_scale.clamp(0.85, 1.75);
         self.applied_theme = None;
     }
@@ -885,6 +985,8 @@ impl SettingsApp {
             )
             .stroke(Stroke::new(1.0_f32, palette.accent));
             if ui.add(add_layout_btn).clicked() {
+                let pre_snap = self.config.clone();
+                let mut added = false;
                 if let Some(prof) = self.config.monitors.get_mut(&self.selected_monitor_key) {
                     let n = prof.layouts.len() + 1;
                     prof.layouts.push(Layout {
@@ -901,6 +1003,10 @@ impl SettingsApp {
                     self.selected_layout_idx = new_idx;
                     self.selected_zone_idx = Some(0);
                     self.canvas_drag = CanvasDrag::None;
+                    added = true;
+                }
+                if added {
+                    self.push_undo_snapshot(pre_snap);
                 }
             }
         });
@@ -913,6 +1019,7 @@ impl SettingsApp {
             .map(|(k, p)| (k.clone(), format!("{} ({}x{})", p.device_name, p.width, p.height)))
             .collect();
 
+        let pre_edit_snap = self.config.clone();
         let Some(prof) = self.config.monitors.get_mut(&self.selected_monitor_key) else {
             return;
         };
@@ -933,6 +1040,7 @@ impl SettingsApp {
         let mut delete_layout = false;
         let mut duplicate_layout = false;
         let mut copy_to_monitor: Option<String> = None;
+        let mut mode_switched = false;
 
         ui.horizontal_wrapped(|ui| {
             ui.label("Name:");
@@ -941,6 +1049,7 @@ impl SettingsApp {
             let is_grid = matches!(prof.layouts[sel_idx].mode, LayoutMode::DynamicGrid { .. });
             if ui.radio(is_grid, "Dynamic Grid").clicked() && !is_grid {
                 prof.layouts[sel_idx].mode = LayoutMode::DynamicGrid { cols: 12, rows: 6 };
+                mode_switched = true;
             }
             if ui.radio(!is_grid, "Custom Zones").clicked() && is_grid {
                 prof.layouts[sel_idx].mode = LayoutMode::CustomZones {
@@ -950,6 +1059,7 @@ impl SettingsApp {
                     ],
                 };
                 self.selected_zone_idx = Some(0);
+                mode_switched = true;
             }
 
             ui.colored_label(palette.accent, "★ Active");
@@ -983,6 +1093,7 @@ impl SettingsApp {
             prof.active_layout_index = new_idx;
             self.selected_layout_idx = new_idx;
             self.selected_zone_idx = Some(0);
+            self.push_undo_snapshot(pre_edit_snap);
             return;
         }
 
@@ -1002,6 +1113,7 @@ impl SettingsApp {
                 self.status_msg = Some(format!(
                     "Copied '{new_name}' to {dest_label}. Click Save & Apply to apply."
                 ));
+                self.push_undo_snapshot(pre_edit_snap);
             }
             return;
         }
@@ -1013,12 +1125,18 @@ impl SettingsApp {
             }
             self.selected_layout_idx = sel_idx.min(prof.layouts.len() - 1);
             self.selected_zone_idx = Some(0);
+            self.push_undo_snapshot(pre_edit_snap);
             return;
+        }
+
+        let mut current_layout = prof.layouts[sel_idx].clone();
+        if mode_switched {
+            self.push_undo_snapshot(pre_edit_snap);
         }
 
         ui.add_space(4.0);
 
-        let mut current_layout = prof.layouts[sel_idx].clone();
+        let mut want_undo = false;
         match &mut current_layout.mode {
             LayoutMode::DynamicGrid { cols, rows } => {
                 ui.horizontal(|ui| {
@@ -1032,10 +1150,12 @@ impl SettingsApp {
                 self.draw_grid_preview(ui, mon_w, mon_h, *cols, *rows);
             }
             LayoutMode::CustomZones { zones } => {
-                self.draw_custom_zones_editor(ui, mon_w, mon_h, zones);
+                want_undo = self.draw_custom_zones_editor(ui, mon_w, mon_h, zones);
             }
         }
-        if let Some(prof) = self.config.monitors.get_mut(&self.selected_monitor_key) {
+        if want_undo {
+            self.undo_last_edit();
+        } else if let Some(prof) = self.config.monitors.get_mut(&self.selected_monitor_key) {
             if sel_idx < prof.layouts.len() {
                 prof.layouts[sel_idx] = current_layout;
             }
@@ -1136,7 +1256,7 @@ impl SettingsApp {
         mon_w: i32,
         mon_h: i32,
         zones: &mut Vec<CustomZone>,
-    ) {
+    ) -> bool {
         if let Some(idx) = self.selected_zone_idx {
             if idx >= zones.len() {
                 self.selected_zone_idx = if zones.is_empty() { None } else { Some(zones.len() - 1) };
@@ -1156,9 +1276,27 @@ impl SettingsApp {
         let palette = theme_palette(self.config.appearance.gui_theme);
         let has_sel = self.selected_zone_idx.is_some();
         let can_delete_zone = has_sel && zones.len() > 1;
+        let mut want_undo = false;
+
+        if can_delete_zone
+            && !ui.ctx().wants_keyboard_input()
+            && ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace))
+        {
+            if let Some(idx) = self.selected_zone_idx {
+                self.push_undo_snapshot(self.config.clone());
+                zones.remove(idx);
+                self.selected_zone_idx = if zones.is_empty() {
+                    None
+                } else {
+                    Some(idx.min(zones.len() - 1))
+                };
+                self.zone_edit_target = ZoneEditTarget::Bounds;
+            }
+        }
 
         ui.horizontal_wrapped(|ui| {
             if ui.add(primary_button("+ Add Zone", palette)).clicked() {
+                self.push_undo_snapshot(self.config.clone());
                 zones.push(CustomZone::simple([0.1, 0.1, 0.5, 0.5]));
                 self.selected_zone_idx = Some(zones.len() - 1);
                 self.zone_edit_target = ZoneEditTarget::Bounds;
@@ -1170,6 +1308,7 @@ impl SettingsApp {
                 .clicked()
             {
                 if let Some(idx) = self.selected_zone_idx {
+                    self.push_undo_snapshot(self.config.clone());
                     let b = zones[idx].bounds;
                     let mid_x = (b[0] + b[2]) * 0.5;
                     zones[idx] = CustomZone::simple([b[0], b[1], mid_x, b[3]]);
@@ -1182,6 +1321,7 @@ impl SettingsApp {
                 .clicked()
             {
                 if let Some(idx) = self.selected_zone_idx {
+                    self.push_undo_snapshot(self.config.clone());
                     let b = zones[idx].bounds;
                     let mid_y = (b[1] + b[3]) * 0.5;
                     zones[idx] = CustomZone::simple([b[0], b[1], b[2], mid_y]);
@@ -1198,6 +1338,7 @@ impl SettingsApp {
                 .clicked()
             {
                 if let Some(idx) = self.selected_zone_idx {
+                    self.push_undo_snapshot(self.config.clone());
                     zones.remove(idx);
                     self.selected_zone_idx = if zones.is_empty() {
                         None
@@ -1207,6 +1348,14 @@ impl SettingsApp {
                     self.zone_edit_target = ZoneEditTarget::Bounds;
                 }
             }
+            let can_undo = !self.undo_stack.is_empty();
+            if ui
+                .add_enabled(can_undo, egui::Button::new("Undo"))
+                .on_hover_text("Undo last layout/zone edit (Ctrl+Z)")
+                .clicked()
+            {
+                want_undo = true;
+            }
             ui.separator();
             ui.checkbox(&mut self.snap_1pct, "Snap 1%");
         });
@@ -1214,6 +1363,7 @@ impl SettingsApp {
         ui.horizontal_wrapped(|ui| {
             ui.label(egui::RichText::new("Presets:").small().weak());
             if ui.add(subtle_button("2 Cols", palette)).clicked() {
+                self.push_undo_snapshot(self.config.clone());
                 *zones = vec![
                     CustomZone::simple([0.0, 0.0, 0.5, 1.0]),
                     CustomZone::simple([0.5, 0.0, 1.0, 1.0]),
@@ -1222,6 +1372,7 @@ impl SettingsApp {
                 self.zone_edit_target = ZoneEditTarget::Bounds;
             }
             if ui.add(subtle_button("3 Cols", palette)).clicked() {
+                self.push_undo_snapshot(self.config.clone());
                 *zones = vec![
                     CustomZone::simple([0.0, 0.0, 1.0 / 3.0, 1.0]),
                     CustomZone::simple([1.0 / 3.0, 0.0, 2.0 / 3.0, 1.0]),
@@ -1231,6 +1382,7 @@ impl SettingsApp {
                 self.zone_edit_target = ZoneEditTarget::Bounds;
             }
             if ui.add(subtle_button("2x2", palette)).clicked() {
+                self.push_undo_snapshot(self.config.clone());
                 *zones = vec![
                     CustomZone::simple([0.0, 0.0, 0.5, 0.5]),
                     CustomZone::simple([0.5, 0.0, 1.0, 0.5]),
@@ -1241,6 +1393,7 @@ impl SettingsApp {
                 self.zone_edit_target = ZoneEditTarget::Bounds;
             }
             if ui.add(subtle_button("Focus+Stack", palette)).clicked() {
+                self.push_undo_snapshot(self.config.clone());
                 *zones = vec![
                     CustomZone::simple([0.0, 0.0, 0.65, 1.0]),
                     CustomZone::simple([0.65, 0.0, 1.0, 0.5]),
@@ -1253,6 +1406,7 @@ impl SettingsApp {
                 .add(subtle_button("Center Focus + Sides", palette))
                 .clicked()
             {
+                self.push_undo_snapshot(self.config.clone());
                 *zones = vec![
                     CustomZone::simple([0.0, 0.0, 0.5, 1.0]),
                     CustomZone::simple([0.5, 0.0, 1.0, 1.0]),
@@ -1261,15 +1415,28 @@ impl SettingsApp {
                 self.selected_zone_idx = Some(2);
                 self.zone_edit_target = ZoneEditTarget::Trigger;
             }
+            ui.separator();
+            ui.label(egui::RichText::new("Zones:").small().weak());
+            for i in 0..zones.len() {
+                let is_sel = self.selected_zone_idx == Some(i);
+                if ui.selectable_label(is_sel, format!("{}", i + 1)).clicked() {
+                    self.selected_zone_idx = Some(i);
+                    self.zone_edit_target = if zones[i].has_custom_trigger() {
+                        ZoneEditTarget::Trigger
+                    } else {
+                        ZoneEditTarget::Bounds
+                    };
+                }
+            }
         });
 
         ui.label(
-            egui::RichText::new("Tip: Drag empty space to draw a zone, drag a zone to move it, or turn on 'Custom Trigger Area' below to set a smaller drop pad.")
+            egui::RichText::new("Tip: Drag empty space to draw a zone, drag a zone to move it, press Del to remove, or turn on 'Custom Trigger Area' below.")
                 .small()
                 .weak(),
         );
 
-        const BOTTOM_RESERVE: f32 = 72.0;
+        const BOTTOM_RESERVE: f32 = 76.0;
 
         let aspect = (mon_w.max(1) as f32) / (mon_h.max(1) as f32);
         let avail = ui.available_size();
@@ -1349,6 +1516,7 @@ impl SettingsApp {
         };
 
         if resp.drag_started() {
+            self.drag_start_snapshot = Some(self.config.clone());
             if let Some(pos) = resp.interact_pointer_pos() {
                 let mut started = false;
                 if let Some(sel) = self.selected_zone_idx {
@@ -1518,7 +1686,64 @@ impl SettingsApp {
                     self.zone_edit_target = ZoneEditTarget::Bounds;
                 }
             }
+            if let Some(snap) = self.drag_start_snapshot.take() {
+                let changed = snap
+                    .monitors
+                    .get(&self.selected_monitor_key)
+                    .and_then(|p| p.layouts.get(self.selected_layout_idx))
+                    .map(|l| &l.mode)
+                    != Some(&LayoutMode::CustomZones {
+                        zones: zones.clone(),
+                    });
+                if changed {
+                    self.push_undo_snapshot(snap);
+                }
+            }
             self.canvas_drag = CanvasDrag::None;
+        }
+
+        let resize_cursor = |h: ResizeHandle| -> egui::CursorIcon {
+            match h {
+                ResizeHandle::NW | ResizeHandle::SE => egui::CursorIcon::ResizeNwSe,
+                ResizeHandle::NE | ResizeHandle::SW => egui::CursorIcon::ResizeNeSw,
+                ResizeHandle::E | ResizeHandle::W => egui::CursorIcon::ResizeHorizontal,
+                ResizeHandle::N | ResizeHandle::S => egui::CursorIcon::ResizeVertical,
+            }
+        };
+        match &self.canvas_drag {
+            CanvasDrag::Moving { .. } => ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing),
+            CanvasDrag::Resizing { handle, .. } => ui.ctx().set_cursor_icon(resize_cursor(*handle)),
+            CanvasDrag::Drawing { .. } => ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair),
+            CanvasDrag::None if resp.hovered() => {
+                if let Some(pos) = resp.hover_pos() {
+                    let mut set_cursor = None;
+                    if let Some(sel) = self.selected_zone_idx {
+                        if let Some(z) = zones.get(sel) {
+                            let rect_norm = if self.zone_edit_target == ZoneEditTarget::Trigger {
+                                z.trigger.unwrap_or(z.bounds)
+                            } else {
+                                z.bounds
+                            };
+                            let sr = to_screen(rect_norm);
+                            for (h, hp) in handle_positions(sr) {
+                                if pos.distance(hp) <= 10.0 {
+                                    set_cursor = Some(resize_cursor(h));
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    let icon = set_cursor.unwrap_or_else(|| {
+                        if pick_zone_at(zones, pos).is_some() {
+                            egui::CursorIcon::Grab
+                        } else {
+                            egui::CursorIcon::Crosshair
+                        }
+                    });
+                    ui.ctx().set_cursor_icon(icon);
+                }
+            }
+            CanvasDrag::None => {}
         }
 
         // Paint canvas
@@ -1764,9 +1989,20 @@ impl SettingsApp {
                     238,
                 );
 
+                let mut tag_avoid: Vec<EguiRect> =
+                    Vec::with_capacity(placed_pills.len() + trigger_rects.len() + 2);
+                tag_avoid.extend_from_slice(&placed_pills);
+                tag_avoid.extend_from_slice(&trigger_rects);
+
                 for (is_top_left, text) in [
-                    (true, format!("X1 {:.3}, Y1 {:.3}", active_norm[0], active_norm[1])),
-                    (false, format!("X2 {:.3}, Y2 {:.3}", active_norm[2], active_norm[3])),
+                    (
+                        true,
+                        format!("X1 {:.1}%, Y1 {:.1}%", active_norm[0] * 100.0, active_norm[1] * 100.0),
+                    ),
+                    (
+                        false,
+                        format!("X2 {:.1}%, Y2 {:.1}%", active_norm[2] * 100.0, active_norm[3] * 100.0),
+                    ),
                 ] {
                     let galley = p.layout_no_wrap(
                         text,
@@ -1774,7 +2010,9 @@ impl SettingsApp {
                         palette.canvas_label_active,
                     );
                     let tag_size = galley.size() + Vec2::new(8.0, 4.0);
-                    let tag_rect = place_corner_tag(is_top_left, tag_size, target_sr, canvas_rect);
+                    let tag_rect =
+                        place_corner_tag(is_top_left, tag_size, target_sr, canvas_rect, &tag_avoid);
+                    tag_avoid.push(tag_rect);
                     p.rect_filled(tag_rect, 3.0, tag_bg);
                     p.rect_stroke(tag_rect, 3.0, Stroke::new(1.25_f32, tag_col));
                     p.galley(
@@ -1831,8 +2069,9 @@ impl SettingsApp {
         }
 
         // Custom Trigger toggle & numeric fine-tuning row for selected zone
+        let mut toggle_trigger_undo: Option<bool> = None;
         if let Some(sel) = self.selected_zone_idx {
-            if let Some(z) = zones.get_mut(sel) {
+            if let Some(z) = zones.get(sel) {
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.label(egui::RichText::new(format!("Zone {}:", sel + 1)).strong());
@@ -1841,23 +2080,7 @@ impl SettingsApp {
                         .checkbox(&mut has_trigger, "Custom Trigger Area")
                         .changed()
                     {
-                        if has_trigger {
-                            let b = z.bounds;
-                            let cx = (b[0] + b[2]) * 0.5;
-                            let cy = (b[1] + b[3]) * 0.5;
-                            let hw = ((b[2] - b[0]) * 0.25).max(0.06);
-                            let hh = ((b[3] - b[1]) * 0.25).max(0.08);
-                            z.trigger = Some([
-                                (cx - hw).clamp(0.0, 0.9),
-                                (cy - hh).clamp(0.0, 0.9),
-                                (cx + hw).clamp(0.1, 1.0),
-                                (cy + hh).clamp(0.1, 1.0),
-                            ]);
-                            self.zone_edit_target = ZoneEditTarget::Trigger;
-                        } else {
-                            z.trigger = None;
-                            self.zone_edit_target = ZoneEditTarget::Bounds;
-                        }
+                        toggle_trigger_undo = Some(has_trigger);
                     }
                     if z.trigger.is_some() {
                         ui.separator();
@@ -1880,7 +2103,30 @@ impl SettingsApp {
                         );
                     }
                 });
-
+            }
+            if let Some(has_trigger) = toggle_trigger_undo {
+                self.push_undo_snapshot(self.config.clone());
+                if let Some(z) = zones.get_mut(sel) {
+                    if has_trigger {
+                        let b = z.bounds;
+                        let cx = (b[0] + b[2]) * 0.5;
+                        let cy = (b[1] + b[3]) * 0.5;
+                        let hw = ((b[2] - b[0]) * 0.25).max(0.06);
+                        let hh = ((b[3] - b[1]) * 0.25).max(0.08);
+                        z.trigger = Some([
+                            (cx - hw).clamp(0.0, 0.9),
+                            (cy - hh).clamp(0.0, 0.9),
+                            (cx + hw).clamp(0.1, 1.0),
+                            (cy + hh).clamp(0.1, 1.0),
+                        ]);
+                        self.zone_edit_target = ZoneEditTarget::Trigger;
+                    } else {
+                        z.trigger = None;
+                        self.zone_edit_target = ZoneEditTarget::Bounds;
+                    }
+                }
+            }
+            if let Some(z) = zones.get_mut(sel) {
                 let is_trigger_target =
                     self.zone_edit_target == ZoneEditTarget::Trigger && z.trigger.is_some();
                 let (tag, active_rect) = match (self.zone_edit_target, &mut z.trigger) {
@@ -1888,10 +2134,10 @@ impl SettingsApp {
                     _ => ("Output:", &mut z.bounds),
                 };
                 ui.horizontal(|ui| {
-                    let max_x1 = active_rect[2] - 0.05;
-                    let max_y1 = active_rect[3] - 0.05;
-                    let min_x2 = active_rect[0] + 0.05;
-                    let min_y2 = active_rect[1] + 0.05;
+                    let max_x1 = (active_rect[2] - 0.05) * 100.0;
+                    let max_y1 = (active_rect[3] - 0.05) * 100.0;
+                    let min_x2 = (active_rect[0] + 0.05) * 100.0;
+                    let min_y2 = (active_rect[1] + 0.05) * 100.0;
                     if is_trigger_target {
                         paint_color_swatch(ui, tr_col, tr_col);
                     } else {
@@ -1902,17 +2148,66 @@ impl SettingsApp {
                         );
                     }
                     ui.label(tag);
+                    let mut x1_pct = active_rect[0] * 100.0;
+                    let mut y1_pct = active_rect[1] * 100.0;
+                    let mut x2_pct = active_rect[2] * 100.0;
+                    let mut y2_pct = active_rect[3] * 100.0;
                     ui.label("X1");
-                    ui.add(egui::DragValue::new(&mut active_rect[0]).speed(0.005).range(0.0..=max_x1));
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut x1_pct)
+                                .speed(0.5)
+                                .fixed_decimals(1)
+                                .suffix("%")
+                                .range(0.0..=max_x1),
+                        )
+                        .changed()
+                    {
+                        active_rect[0] = (x1_pct / 100.0).clamp(0.0, active_rect[2] - 0.05);
+                    }
                     ui.label("Y1");
-                    ui.add(egui::DragValue::new(&mut active_rect[1]).speed(0.005).range(0.0..=max_y1));
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut y1_pct)
+                                .speed(0.5)
+                                .fixed_decimals(1)
+                                .suffix("%")
+                                .range(0.0..=max_y1),
+                        )
+                        .changed()
+                    {
+                        active_rect[1] = (y1_pct / 100.0).clamp(0.0, active_rect[3] - 0.05);
+                    }
                     ui.label("X2");
-                    ui.add(egui::DragValue::new(&mut active_rect[2]).speed(0.005).range(min_x2..=1.0));
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut x2_pct)
+                                .speed(0.5)
+                                .fixed_decimals(1)
+                                .suffix("%")
+                                .range(min_x2..=100.0),
+                        )
+                        .changed()
+                    {
+                        active_rect[2] = (x2_pct / 100.0).clamp(active_rect[0] + 0.05, 1.0);
+                    }
                     ui.label("Y2");
-                    ui.add(egui::DragValue::new(&mut active_rect[3]).speed(0.005).range(min_y2..=1.0));
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut y2_pct)
+                                .speed(0.5)
+                                .fixed_decimals(1)
+                                .suffix("%")
+                                .range(min_y2..=100.0),
+                        )
+                        .changed()
+                    {
+                        active_rect[3] = (y2_pct / 100.0).clamp(active_rect[1] + 0.05, 1.0);
+                    }
                 });
             }
         }
+        want_undo
     }
 
     fn format_hotkey(spec: &HotkeySpec) -> String {
@@ -2787,11 +3082,13 @@ impl SettingsApp {
                         .weak(),
                     );
                     ui.horizontal_wrapped(|ui| {
-                        ui.add(
+                        let te_resp = ui.add(
                             egui::TextEdit::singleline(&mut self.new_excluded_app)
-                                .hint_text("e.g. game.exe or blender.exe")
+                                .hint_text("e.g. game.exe or blender")
                                 .desired_width(190.0),
                         );
+                        let enter_submitted =
+                            te_resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                         egui::ComboBox::from_id_salt("new_excluded_mode")
                             .selected_text(self.new_excluded_mode.label())
                             .show_ui(ui, |ui| {
@@ -2800,8 +3097,8 @@ impl SettingsApp {
                                     ui.selectable_value(&mut self.new_excluded_mode, m, m.label());
                                 }
                             });
-                        if ui.button("Add").clicked() {
-                            let norm = self.new_excluded_app.trim().to_ascii_lowercase();
+                        if ui.button("Add").clicked() || enter_submitted {
+                            let norm = normalize_exe_input(&self.new_excluded_app);
                             if !norm.is_empty()
                                 && !self
                                     .config
@@ -2816,6 +3113,48 @@ impl SettingsApp {
                                 });
                             }
                             self.new_excluded_app.clear();
+                        }
+
+                        let mut picked_exe: Option<String> = None;
+                        let menu_resp = ui.menu_button("Pick Running App...", |ui| {
+                            egui::ScrollArea::vertical()
+                                .max_height(220.0)
+                                .show(ui, |ui| {
+                                    if self.running_apps_cache.is_empty() {
+                                        ui.label(
+                                            egui::RichText::new("No visible apps found.")
+                                                .small()
+                                                .weak(),
+                                        );
+                                    } else {
+                                        for exe in &self.running_apps_cache {
+                                            let already = self
+                                                .config
+                                                .behavior
+                                                .excluded_apps
+                                                .iter()
+                                                .any(|r| r.exe.eq_ignore_ascii_case(exe));
+                                            let label = if already {
+                                                format!("{exe} (added)")
+                                            } else {
+                                                exe.clone()
+                                            };
+                                            if ui.add_enabled(!already, egui::Button::new(label)).clicked() {
+                                                picked_exe = Some(exe.clone());
+                                                ui.close_menu();
+                                            }
+                                        }
+                                    }
+                                });
+                        });
+                        if menu_resp.response.clicked() {
+                            self.running_apps_cache = enumerate_running_window_exes();
+                        }
+                        if let Some(exe) = picked_exe {
+                            self.config.behavior.excluded_apps.push(ExcludedAppRule {
+                                exe,
+                                mode: self.new_excluded_mode,
+                            });
                         }
                     });
 
@@ -2860,8 +3199,21 @@ impl eframe::App for SettingsApp {
         }
         let palette = theme_palette(self.config.appearance.gui_theme);
 
+        if ctx.input(|i| i.viewport().close_requested())
+            && self.has_unsaved_changes()
+            && !self.allow_close
+        {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.show_close_confirm = true;
+        }
+
         if ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::S)) {
             self.save_and_notify_daemon();
+        }
+        if !ctx.wants_keyboard_input()
+            && ctx.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Z))
+        {
+            self.undo_last_edit();
         }
         if ctx.input(|i| i.modifiers.ctrl && (i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals))) {
             let next = (self.config.appearance.gui_scale + 0.05).clamp(0.85, 1.75);
@@ -2909,6 +3261,7 @@ impl eframe::App for SettingsApp {
                     self.save_and_notify_daemon();
                 }
                 if ui.button("Save & Close").clicked() && self.save_and_notify_daemon() {
+                    self.allow_close = true;
                     ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                 }
                 if ui.button("Reload").clicked() {
@@ -2916,10 +3269,10 @@ impl eframe::App for SettingsApp {
                 }
                 if self.has_unsaved_changes() {
                     ui.add_space(8.0);
-                    ui.colored_label(
-                        palette.warn,
-                        "● Unsaved changes (Ctrl+S to save)",
-                    );
+                    let (dot_rect, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                    ui.painter()
+                        .circle_filled(dot_rect.center(), 4.0, palette.warn);
+                    ui.colored_label(palette.warn, "Unsaved changes (Ctrl+S to save)");
                 }
             });
             ui.horizontal_wrapped(|ui| {
@@ -2983,6 +3336,37 @@ impl eframe::App for SettingsApp {
                 SettingsTab::About => self.render_about_tab(ui),
             }
         });
+
+        if self.show_close_confirm {
+            egui::Window::new("Unsaved Changes")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.label("You have unsaved changes to your layouts or settings.");
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.add(primary_button("Save & Close", palette)).clicked()
+                            && self.save_and_notify_daemon()
+                        {
+                            self.show_close_confirm = false;
+                            self.allow_close = true;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        if ui
+                            .add(danger_button("Discard & Close", true, palette))
+                            .clicked()
+                        {
+                            self.show_close_confirm = false;
+                            self.allow_close = true;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        if ui.button("Cancel").clicked() {
+                            self.show_close_confirm = false;
+                        }
+                    });
+                });
+        }
     }
 }
 
@@ -3157,17 +3541,43 @@ mod tests {
         let tag_size = Vec2::new(120.0, 18.0);
 
         let large_zone = EguiRect::from_min_max(Pos2::new(100.0, 60.0), Pos2::new(500.0, 360.0));
-        let tl_in = place_corner_tag(true, tag_size, large_zone, canvas);
-        let br_in = place_corner_tag(false, tag_size, large_zone, canvas);
+        let tl_in = place_corner_tag(true, tag_size, large_zone, canvas, &[]);
+        let br_in = place_corner_tag(false, tag_size, large_zone, canvas, &[]);
         assert!(large_zone.contains_rect(tl_in));
         assert!(large_zone.contains_rect(br_in));
 
+        // Corner tag shifts away from an obstructing pill rect
+        let tl_avoid = place_corner_tag(true, tag_size, large_zone, canvas, &[tl_in]);
+        assert_eq!(rect_overlap_area(tl_avoid, tl_in), 0.0);
+
         let edge_pad = EguiRect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(80.0, 40.0));
-        let tl_edge = place_corner_tag(true, tag_size, edge_pad, canvas);
+        let tl_edge = place_corner_tag(true, tag_size, edge_pad, canvas, &[]);
         assert!(canvas.shrink(4.0).contains_rect(tl_edge));
 
         let bottom_edge = EguiRect::from_min_max(Pos2::new(720.0, 410.0), Pos2::new(800.0, 450.0));
-        let br_edge = place_corner_tag(false, tag_size, bottom_edge, canvas);
+        let br_edge = place_corner_tag(false, tag_size, bottom_edge, canvas, &[]);
         assert!(canvas.shrink(4.0).contains_rect(br_edge));
+    }
+
+    #[test]
+    fn normalize_exe_and_undo_stack_behave_correctly() {
+        assert_eq!(normalize_exe_input("  Blender "), "blender.exe");
+        assert_eq!(normalize_exe_input("mstsc.exe"), "mstsc.exe");
+        assert_eq!(normalize_exe_input("   "), "");
+
+        let mut stack = Vec::new();
+        let base = Config::default();
+        push_undo_to_vec(&mut stack, base.clone());
+        // Duplicate consecutive snapshot is ignored
+        push_undo_to_vec(&mut stack, base);
+        assert_eq!(stack.len(), 1);
+
+        for i in 0..30 {
+            let mut c = Config::default();
+            c.version = i + 2;
+            push_undo_to_vec(&mut stack, c);
+        }
+        assert_eq!(stack.len(), MAX_UNDO_HISTORY);
+        assert_eq!(stack.last().map(|c| c.version), Some(31));
     }
 }

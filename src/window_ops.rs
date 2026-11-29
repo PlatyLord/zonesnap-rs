@@ -4,7 +4,9 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::OnceLock;
 use windows::core::PWSTR;
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    BOOL, CloseHandle, HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_EXTENDED_FRAME_BOUNDS};
 use windows::Win32::Security::{
     GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
@@ -20,12 +22,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_XBUTTON2,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    ClipCursor, GetAncestor, GetClassNameW, GetWindowLongW, GetWindowRect,
-    GetWindowThreadProcessId, IsHungAppWindow, IsWindow, IsWindowVisible, IsZoomed, PostMessageW,
-    SendMessageTimeoutW, SetWindowPos, ShowWindow, WindowFromPoint, GA_ROOT, GWL_STYLE, HTCAPTION,
-    MINMAXINFO, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SW_MAXIMIZE, SW_RESTORE, WM_CANCELMODE, WM_GETMINMAXINFO, WM_NCHITTEST, WS_CHILD,
-    WS_MAXIMIZEBOX, WS_THICKFRAME,
+    ClipCursor, EnumWindows, GetAncestor, GetClassNameW, GetWindowLongW, GetWindowRect,
+    GetWindowTextLengthW, GetWindowThreadProcessId, IsHungAppWindow, IsWindow, IsWindowVisible,
+    IsZoomed, PostMessageW, SendMessageTimeoutW, SetWindowPos, ShowWindow, WindowFromPoint,
+    GA_ROOT, GWL_STYLE, HTCAPTION, MINMAXINFO, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE, SW_RESTORE, WM_CANCELMODE, WM_GETMINMAXINFO,
+    WM_NCHITTEST, WS_CHILD, WS_MAXIMIZEBOX, WS_THICKFRAME,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -845,6 +847,34 @@ pub fn replay_mouse_button_click(vk: i32) {
     unsafe {
         let _ = SendInput(&inputs, std::mem::size_of::<INPUT>() as i32);
     }
+}
+
+/// Enumerate unique lowercase `.exe` names of currently visible top-level windows (excluding ZoneSnap itself).
+pub fn enumerate_running_window_exes() -> Vec<String> {
+    use std::collections::BTreeSet;
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        if !is_manageable_window(hwnd, 0) {
+            return BOOL(1);
+        }
+        if GetWindowTextLengthW(hwnd) <= 0 {
+            return BOOL(1);
+        }
+        if let Some(exe) = get_process_exe_name(hwnd) {
+            if !exe.is_empty() && exe != "zonesnap.exe" {
+                let set = &mut *(lparam.0 as *mut BTreeSet<String>);
+                set.insert(exe);
+            }
+        }
+        BOOL(1)
+    }
+
+    let mut set = BTreeSet::<String>::new();
+    let ptr = &mut set as *mut BTreeSet<String> as isize;
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), LPARAM(ptr));
+    }
+    set.into_iter().collect()
 }
 
 #[inline]
