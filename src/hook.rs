@@ -1,6 +1,6 @@
 use crate::config::ExclusionMode;
 use crate::hotkeys::is_mouse_vk;
-use crate::window_ops::{get_root_window_at, is_excluded_for_gestures, isize_to_hwnd};
+use crate::window_ops::{can_gesture_target, get_root_window_at, isize_to_hwnd};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicIsize, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -12,8 +12,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LMENU, VK_LSHIFT, VK_LWIN,
-    VK_MBUTTON, VK_MENU, VK_RCONTROL, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT, VK_XBUTTON1,
-    VK_XBUTTON2,
+    VK_MBUTTON, VK_MENU, VK_RCONTROL, VK_RETURN, VK_RMENU, VK_RSHIFT, VK_RWIN, VK_SHIFT,
+    VK_XBUTTON1, VK_XBUTTON2,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, PostMessageW, PostThreadMessageW,
@@ -57,14 +57,16 @@ impl HookMode {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HookEvent {
     LeftDownCandidate { x: i32, y: i32 },
     StartAltMove { x: i32, y: i32 },
     StartAltResize { x: i32, y: i32, corner_mode: bool },
     TriggerOverlayFromDrag { x: i32, y: i32 },
     CancelOverlay,
+    OverlayHotkeyGridDown { x: i32, y: i32 },
     OverlayHotkeyConfirm { x: i32, y: i32 },
+    OverlaySelectZone(usize),
     WheelCycle { delta: i16 },
     LeftUp { x: i32, y: i32 },
     RightUp { x: i32, y: i32 },
@@ -76,6 +78,7 @@ pub enum HookEvent {
 pub struct HookSharedState {
     mode: AtomicU8,
     pub paused: AtomicBool,
+    pub hotkey_grid_mode: AtomicBool,
     pub move_mod_vk: AtomicI32,
     pub lock_mod_vk: AtomicI32,
     pub corner_mod_vk: AtomicI32,
@@ -108,6 +111,7 @@ impl HookSharedState {
         Self {
             mode: AtomicU8::new(HookMode::Idle as u8),
             paused: AtomicBool::new(false),
+            hotkey_grid_mode: AtomicBool::new(false),
             move_mod_vk: AtomicI32::new(VK_MENU.0 as i32),
             lock_mod_vk: AtomicI32::new(VK_CONTROL.0 as i32),
             corner_mod_vk: AtomicI32::new(VK_SHIFT.0 as i32),
@@ -185,6 +189,7 @@ impl HookSharedState {
     pub fn set_mode(&self, mode: HookMode) {
         self.mode.store(mode as u8, Ordering::Release);
         if mode == HookMode::Idle {
+            self.hotkey_grid_mode.store(false, Ordering::Release);
             self.move_dirty.store(false, Ordering::Release);
             self.last_ctrl_down.store(false, Ordering::Release);
             self.last_shift_down.store(false, Ordering::Release);
@@ -302,12 +307,12 @@ fn is_move_mod_active(state: &HookSharedState, move_vk: i32) -> bool {
     }
 }
 
-fn is_point_excluded(state: &HookSharedState, x: i32, y: i32) -> bool {
+fn is_point_gesture_allowed(state: &HookSharedState, x: i32, y: i32) -> bool {
     let Some(hwnd) = get_root_window_at(x, y) else {
         return false;
     };
     if let Ok(guard) = state.excluded_apps.read() {
-        is_excluded_for_gestures(hwnd, &guard)
+        can_gesture_target(hwnd, &guard)
     } else {
         false
     }
@@ -392,13 +397,17 @@ unsafe extern "system" fn mouse_hook_proc(ncode: i32, wparam: WPARAM, lparam: LP
                 ctx.state
                     .pending_suppress_lbutton_up
                     .store(true, Ordering::Release);
-                send_event(ctx, HookEvent::OverlayHotkeyConfirm { x, y });
+                if ctx.state.hotkey_grid_mode.load(Ordering::Acquire) {
+                    send_event(ctx, HookEvent::OverlayHotkeyGridDown { x, y });
+                } else {
+                    send_event(ctx, HookEvent::OverlayHotkeyConfirm { x, y });
+                }
                 return LRESULT(1);
             }
             if mode == HookMode::Idle {
                 let move_vk = ctx.state.move_mod_vk.load(Ordering::Acquire);
                 if is_move_mod_active(&ctx.state, move_vk) {
-                    if !is_point_excluded(&ctx.state, x, y) {
+                    if is_point_gesture_allowed(&ctx.state, x, y) {
                         if is_mouse_vk(move_vk) {
                             ctx.state.mouse_mod_used.store(true, Ordering::Release);
                         }
@@ -446,7 +455,8 @@ unsafe extern "system" fn mouse_hook_proc(ncode: i32, wparam: WPARAM, lparam: LP
                 }
                 HookMode::Idle => {
                     let move_vk = ctx.state.move_mod_vk.load(Ordering::Acquire);
-                    if is_move_mod_active(&ctx.state, move_vk) && !is_point_excluded(&ctx.state, x, y)
+                    if is_move_mod_active(&ctx.state, move_vk)
+                        && is_point_gesture_allowed(&ctx.state, x, y)
                     {
                         if is_mouse_vk(move_vk) {
                             ctx.state.mouse_mod_used.store(true, Ordering::Release);
@@ -482,7 +492,7 @@ unsafe extern "system" fn mouse_hook_proc(ncode: i32, wparam: WPARAM, lparam: LP
                     if btn_vk == ctx.state.move_mod_vk.load(Ordering::Acquire)
                         && mode == HookMode::Idle
                         && ctx.state.mouse_mod_pressed_vk.load(Ordering::Acquire) == 0
-                        && !is_point_excluded(&ctx.state, x, y)
+                        && is_point_gesture_allowed(&ctx.state, x, y)
                     {
                         ctx.state
                             .mouse_mod_pressed_vk
@@ -534,6 +544,19 @@ fn vk_matches_modifier(vk: u32, mod_vk: i32) -> bool {
     }
 }
 
+pub fn hotkey_overlay_key_action(vk: u32) -> Option<HookEvent> {
+    if vk == VK_RETURN.0 as u32 {
+        return Some(HookEvent::OverlayHotkeyConfirm { x: 0, y: 0 });
+    }
+    if (0x31..=0x39).contains(&vk) {
+        return Some(HookEvent::OverlaySelectZone((vk - 0x31) as usize));
+    }
+    if (0x61..=0x69).contains(&vk) {
+        return Some(HookEvent::OverlaySelectZone((vk - 0x61) as usize));
+    }
+    None
+}
+
 unsafe extern "system" fn keyboard_hook_proc(
     ncode: i32,
     wparam: WPARAM,
@@ -566,6 +589,12 @@ unsafe extern "system" fn keyboard_hook_proc(
     if mode.is_overlay_active() && is_down && vk == VK_ESCAPE.0 as u32 {
         send_event(ctx, HookEvent::CancelOverlay);
         return LRESULT(1);
+    }
+    if mode == HookMode::OverlayFromHotkey && is_down {
+        if let Some(ev) = hotkey_overlay_key_action(vk) {
+            send_event(ctx, ev);
+            return LRESULT(1);
+        }
     }
 
     if mode != HookMode::Idle && (is_down || is_up) {
@@ -729,5 +758,31 @@ mod tests {
             Some(VK_RWIN.0 as i32)
         );
         assert_eq!(other_sibling_vk(VK_SHIFT.0 as u32, VK_SHIFT.0 as i32), None);
+    }
+
+    #[test]
+    fn hotkey_overlay_maps_digits_numpad_and_enter() {
+        assert_eq!(
+            hotkey_overlay_key_action(0x31),
+            Some(HookEvent::OverlaySelectZone(0))
+        );
+        assert_eq!(
+            hotkey_overlay_key_action(0x39),
+            Some(HookEvent::OverlaySelectZone(8))
+        );
+        assert_eq!(
+            hotkey_overlay_key_action(0x61),
+            Some(HookEvent::OverlaySelectZone(0))
+        );
+        assert_eq!(
+            hotkey_overlay_key_action(0x69),
+            Some(HookEvent::OverlaySelectZone(8))
+        );
+        assert_eq!(
+            hotkey_overlay_key_action(VK_RETURN.0 as u32),
+            Some(HookEvent::OverlayHotkeyConfirm { x: 0, y: 0 })
+        );
+        assert_eq!(hotkey_overlay_key_action(0x30), None);
+        assert_eq!(hotkey_overlay_key_action(b'A' as u32), None);
     }
 }

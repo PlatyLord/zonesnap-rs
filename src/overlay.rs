@@ -169,8 +169,13 @@ pub fn hit_test_custom_zones(
     }
 }
 
+pub fn scale_px(v: i32, dpi_scale: f32) -> i32 {
+    ((v as f32) * dpi_scale.clamp(1.0, 4.0)).round().max(1.0) as i32
+}
+
 pub struct OverlayRenderState<'a> {
     pub work: Rect,
+    pub dpi_scale: f32,
     pub layout: &'a Layout,
     pub style: &'a OverlayStyle,
     pub grid_anchor: Option<(u32, u32)>,
@@ -183,6 +188,7 @@ pub struct OverlayRenderState<'a> {
 #[derive(Clone, PartialEq)]
 struct BaseLayerKey {
     work: Rect,
+    dpi_scale_pct: u32,
     layout: Layout,
     style: OverlayStyle,
 }
@@ -190,6 +196,7 @@ struct BaseLayerKey {
 #[derive(Clone, PartialEq)]
 struct FrameKey {
     work: Rect,
+    dpi_scale_pct: u32,
     layout: Layout,
     style: OverlayStyle,
     grid_anchor: Option<(u32, u32)>,
@@ -346,7 +353,7 @@ pub struct OverlayWindow {
     cached_base: Vec<u32>,
     cached_base_key: Option<BaseLayerKey>,
     last_frame_key: Option<FrameKey>,
-    last_maximize_key: Option<(Rect, OverlayStyle)>,
+    last_maximize_key: Option<(Rect, OverlayStyle, u32)>,
     text_scratch: TextScratch,
 }
 
@@ -569,8 +576,10 @@ impl OverlayWindow {
         self.current_work = Rect::default();
     }
 
-    pub fn render_maximize_preview(&mut self, work: Rect, style: &OverlayStyle) {
-        let key = (work, style.clone());
+    pub fn render_maximize_preview(&mut self, work: Rect, style: &OverlayStyle, dpi_scale: f32) {
+        let scale = dpi_scale.clamp(1.0, 4.0);
+        let scale_pct = (scale * 100.0).round() as u32;
+        let key = (work, style.clone(), scale_pct);
         if self.visible && self.last_maximize_key.as_ref() == Some(&key) {
             return;
         }
@@ -594,26 +603,41 @@ impl OverlayWindow {
         unsafe {
             let buf = std::slice::from_raw_parts_mut(self.bits_ptr, total_px);
             buf.fill(premul_bgra(12, 16, 24, 72));
-            let inset = 8;
+            let inset = scale_px(8, scale);
             let rw = (w - inset * 2).max(16);
             let rh = (h - inset * 2).max(16);
             fill_rect(buf, w, h, inset, inset, rw, rh, hi[0], hi[1], hi[2], hi_a);
-            stroke_rect(buf, w, h, inset, inset, rw, rh, 3, bd[0], bd[1], bd[2], 240);
-
-            let pill_w = 152.min(rw);
-            let pill_h = 42.min(rh);
-            let px = (w - pill_w) / 2;
-            let py = (h - pill_h) / 2;
-            fill_rounded_rect(buf, w, h, px, py, pill_w, pill_h, 10, 15, 23, 42, 230);
             stroke_rect(
                 buf,
                 w,
                 h,
-                px + 2,
-                py + 2,
-                pill_w - 4,
-                pill_h - 4,
-                1,
+                inset,
+                inset,
+                rw,
+                rh,
+                scale_px(3, scale),
+                bd[0],
+                bd[1],
+                bd[2],
+                240,
+            );
+
+            let pill_w = scale_px(152, scale).min(rw);
+            let pill_h = scale_px(42, scale).min(rh);
+            let px = (w - pill_w) / 2;
+            let py = (h - pill_h) / 2;
+            let rad = scale_px(10, scale);
+            fill_rounded_rect(buf, w, h, px, py, pill_w, pill_h, rad, 15, 23, 42, 230);
+            let inner_pad = scale_px(2, scale);
+            stroke_rect(
+                buf,
+                w,
+                h,
+                px + inner_pad,
+                py + inner_pad,
+                (pill_w - inner_pad * 2).max(4),
+                (pill_h - inner_pad * 2).max(4),
+                scale_px(1, scale),
                 bd[0],
                 bd[1],
                 bd[2],
@@ -629,7 +653,7 @@ impl OverlayWindow {
                 pill_w,
                 pill_h,
                 "Maximize",
-                19,
+                scale_px(19, scale),
                 [248, 250, 252],
             );
 
@@ -664,9 +688,12 @@ impl OverlayWindow {
         self.last_maximize_key = None;
         let mut sorted_active: Vec<usize> = state.active_zones.iter().copied().collect();
         sorted_active.sort_unstable();
+        let dpi_scale = state.dpi_scale.clamp(1.0, 4.0);
+        let dpi_scale_pct = (dpi_scale * 100.0).round() as u32;
 
         let frame_key = FrameKey {
             work: state.work,
+            dpi_scale_pct,
             layout: state.layout.clone(),
             style: state.style.clone(),
             grid_anchor: state.grid_anchor,
@@ -692,6 +719,7 @@ impl OverlayWindow {
 
         let base_key = BaseLayerKey {
             work: state.work,
+            dpi_scale_pct,
             layout: state.layout.clone(),
             style: state.style.clone(),
         };
@@ -704,6 +732,7 @@ impl OverlayWindow {
                 w,
                 h,
                 state.work,
+                dpi_scale,
                 state.layout,
                 state.style,
             );
@@ -1019,11 +1048,15 @@ fn paint_base_layer(
     w: i32,
     h: i32,
     work: Rect,
+    dpi_scale: f32,
     layout: &Layout,
     style: &OverlayStyle,
 ) {
     buf.fill(premul_bgra(12, 16, 24, 96));
     let bg_a = (style.zone_bg_opacity.clamp(0.0, 0.8) * 255.0).round() as u8;
+    let scale = dpi_scale.clamp(1.0, 4.0);
+    let line_1 = scale_px(1, scale);
+    let line_2 = scale_px(2, scale);
 
     match &layout.mode {
         LayoutMode::DynamicGrid { cols, rows } => {
@@ -1031,44 +1064,49 @@ fn paint_base_layer(
             let rows = (*rows).max(1);
             for c in 1..cols {
                 let gx = ((c as f64 * w as f64) / cols as f64).round() as i32;
-                fill_rect(buf, w, h, gx, 0, 1, h, 255, 255, 255, 42);
+                fill_rect(buf, w, h, gx, 0, line_1, h, 255, 255, 255, 42);
             }
             for r in 1..rows {
                 let gy = ((r as f64 * h as f64) / rows as f64).round() as i32;
-                fill_rect(buf, w, h, 0, gy, w, 1, 255, 255, 255, 42);
+                fill_rect(buf, w, h, 0, gy, w, line_1, 255, 255, 255, 42);
             }
-            stroke_rect(buf, w, h, 0, 0, w, h, 1, 255, 255, 255, 55);
+            stroke_rect(buf, w, h, 0, 0, w, h, line_1, 255, 255, 255, 55);
         }
         LayoutMode::CustomZones { zones } => {
-            const GAP: i32 = 4;
+            let gap = scale_px(4, scale);
+            let pill_rad = scale_px(7, scale);
+            let font_sz = scale_px(22, scale);
             for (idx, z) in zones.iter().enumerate() {
                 if z.has_custom_trigger() {
                     continue;
                 }
                 let pxr = custom_zone_pixel_rect(work, z.bounds);
-                let rx = pxr.left - work.left + GAP;
-                let ry = pxr.top - work.top + GAP;
-                let rw = (pxr.width() - GAP * 2).max(4);
-                let rh = (pxr.height() - GAP * 2).max(4);
+                let rx = pxr.left - work.left + gap;
+                let ry = pxr.top - work.top + gap;
+                let rw = (pxr.width() - gap * 2).max(4);
+                let rh = (pxr.height() - gap * 2).max(4);
 
                 fill_rect(buf, w, h, rx, ry, rw, rh, 255, 255, 255, bg_a);
-                stroke_rect(buf, w, h, rx, ry, rw, rh, 1, 226, 232, 240, 110);
+                stroke_rect(buf, w, h, rx, ry, rw, rh, line_1, 226, 232, 240, 110);
 
                 let num = format!("{}", idx + 1);
-                let badge_w = 48.min(rw);
-                let badge_h = 36.min(rh);
+                let badge_w = scale_px(44, scale).min(rw);
+                let badge_h = scale_px(34, scale).min(rh);
+                let bx = rx + (rw - badge_w) / 2;
+                let by = ry + (rh - badge_h) / 2;
+                fill_rounded_rect(buf, w, h, bx, by, badge_w, badge_h, pill_rad, 15, 23, 42, 165);
                 draw_aa_text_on_bgra(
                     scratch,
                     buf,
                     w,
                     h,
-                    rx + (rw - badge_w) / 2,
-                    ry + (rh - badge_h) / 2,
+                    bx,
+                    by,
                     badge_w,
                     badge_h,
                     &num,
-                    22,
-                    [203, 213, 225],
+                    font_sz,
+                    [226, 232, 240],
                 );
             }
             // Draw custom trigger drop pads on top so they sit cleanly above underlying columns
@@ -1091,17 +1129,17 @@ fn paint_base_layer(
                     continue;
                 }
                 let pxr = custom_zone_pixel_rect(work, z.effective_trigger());
-                let rx = pxr.left - work.left + GAP;
-                let ry = pxr.top - work.top + GAP;
-                let rw = (pxr.width() - GAP * 2).max(4);
-                let rh = (pxr.height() - GAP * 2).max(4);
+                let rx = pxr.left - work.left + gap;
+                let ry = pxr.top - work.top + gap;
+                let rw = (pxr.width() - gap * 2).max(4);
+                let rh = (pxr.height() - gap * 2).max(4);
 
                 fill_rect(buf, w, h, rx, ry, rw, rh, tr[0], tr[1], tr[2], tr_a);
-                stroke_rect(buf, w, h, rx, ry, rw, rh, 2, tr[0], tr[1], tr[2], 215);
+                stroke_rect(buf, w, h, rx, ry, rw, rh, line_2, tr[0], tr[1], tr[2], 215);
 
                 let num = format!("{}", idx + 1);
-                let badge_w = 48.min(rw);
-                let badge_h = 36.min(rh);
+                let badge_w = scale_px(48, scale).min(rw);
+                let badge_h = scale_px(36, scale).min(rh);
                 draw_aa_text_on_bgra(
                     scratch,
                     buf,
@@ -1112,7 +1150,7 @@ fn paint_base_layer(
                     badge_w,
                     badge_h,
                     &num,
-                    22,
+                    font_sz,
                     badge_rgb,
                 );
             }
@@ -1130,6 +1168,10 @@ fn paint_dynamic_layer(
     let hi = state.style.highlight_color;
     let hi_a = (state.style.highlight_opacity.clamp(0.05, 0.95) * 255.0).round() as u8;
     let bd = state.style.border_color;
+    let scale = state.dpi_scale.clamp(1.0, 4.0);
+    let line_1 = scale_px(1, scale);
+    let line_2 = scale_px(2, scale);
+    let line_3 = scale_px(3, scale);
 
     match &state.layout.mode {
         LayoutMode::DynamicGrid { .. } => {
@@ -1139,17 +1181,30 @@ fn paint_dynamic_layer(
                 let rw = target.width();
                 let rh = target.height();
                 fill_rect(buf, w, h, rx, ry, rw, rh, hi[0], hi[1], hi[2], hi_a);
-                stroke_rect(buf, w, h, rx, ry, rw, rh, 2, bd[0], bd[1], bd[2], 235);
+                stroke_rect(buf, w, h, rx, ry, rw, rh, line_2, bd[0], bd[1], bd[2], 235);
 
                 if let (Some(a), Some(c)) = (state.grid_anchor, state.grid_current) {
                     let span_cols = a.0.abs_diff(c.0) + 1;
                     let span_rows = a.1.abs_diff(c.1) + 1;
                     let label = format!("{span_cols} \u{00D7} {span_rows}");
-                    let pill_w = 104.min(rw.max(40));
-                    let pill_h = 34.min(rh.max(24));
+                    let pill_w = scale_px(104, scale).min(rw.max(scale_px(40, scale)));
+                    let pill_h = scale_px(34, scale).min(rh.max(scale_px(24, scale)));
                     let px = rx + (rw - pill_w) / 2;
                     let py = ry + (rh - pill_h) / 2;
-                    fill_rounded_rect(buf, w, h, px, py, pill_w, pill_h, 8, 15, 23, 42, 210);
+                    fill_rounded_rect(
+                        buf,
+                        w,
+                        h,
+                        px,
+                        py,
+                        pill_w,
+                        pill_h,
+                        scale_px(8, scale),
+                        15,
+                        23,
+                        42,
+                        210,
+                    );
                     draw_aa_text_on_bgra(
                         scratch,
                         buf,
@@ -1160,53 +1215,60 @@ fn paint_dynamic_layer(
                         pill_w,
                         pill_h,
                         &label,
-                        18,
+                        scale_px(18, scale),
                         [248, 250, 252],
                     );
                 }
             }
         }
         LayoutMode::CustomZones { zones } => {
-            const GAP: i32 = 4;
+            let gap = scale_px(4, scale);
+            let pill_rad = scale_px(7, scale);
+            let font_sz = scale_px(22, scale);
             for &idx in state.active_zones {
                 let Some(z) = zones.get(idx) else {
                     continue;
                 };
                 let pxr = custom_zone_pixel_rect(state.work, z.bounds);
-                let rx = pxr.left - state.work.left + GAP;
-                let ry = pxr.top - state.work.top + GAP;
-                let rw = (pxr.width() - GAP * 2).max(4);
-                let rh = (pxr.height() - GAP * 2).max(4);
+                let rx = pxr.left - state.work.left + gap;
+                let ry = pxr.top - state.work.top + gap;
+                let rw = (pxr.width() - gap * 2).max(4);
+                let rh = (pxr.height() - gap * 2).max(4);
 
                 fill_rect(buf, w, h, rx, ry, rw, rh, hi[0], hi[1], hi[2], hi_a);
-                stroke_rect(buf, w, h, rx, ry, rw, rh, 2, bd[0], bd[1], bd[2], 220);
+                stroke_rect(buf, w, h, rx, ry, rw, rh, line_2, bd[0], bd[1], bd[2], 220);
 
                 if z.has_custom_trigger() {
                     let tr = state.style.trigger_color;
                     let tpx = custom_zone_pixel_rect(state.work, z.effective_trigger());
-                    let tx = tpx.left - state.work.left + GAP;
-                    let ty = tpx.top - state.work.top + GAP;
-                    let tw = (tpx.width() - GAP * 2).max(4);
-                    let th = (tpx.height() - GAP * 2).max(4);
-                    stroke_rect(buf, w, h, tx, ty, tw, th, 2, tr[0], tr[1], tr[2], 235);
+                    let tx = tpx.left - state.work.left + gap;
+                    let ty = tpx.top - state.work.top + gap;
+                    let tw = (tpx.width() - gap * 2).max(4);
+                    let th = (tpx.height() - gap * 2).max(4);
+                    stroke_rect(buf, w, h, tx, ty, tw, th, line_2, tr[0], tr[1], tr[2], 235);
+                } else {
+                    let num = format!("{}", idx + 1);
+                    let badge_w = scale_px(44, scale).min(rw);
+                    let badge_h = scale_px(34, scale).min(rh);
+                    let bx = rx + (rw - badge_w) / 2;
+                    let by = ry + (rh - badge_h) / 2;
+                    fill_rounded_rect(
+                        buf, w, h, bx, by, badge_w, badge_h, pill_rad, 15, 23, 42, 215,
+                    );
+                    draw_aa_text_on_bgra(
+                        scratch,
+                        buf,
+                        w,
+                        h,
+                        bx,
+                        by,
+                        badge_w,
+                        badge_h,
+                        &num,
+                        font_sz,
+                        [255, 255, 255],
+                    );
                 }
-
-                let num = format!("{}", idx + 1);
-                let badge_w = 48.min(rw);
-                let badge_h = 36.min(rh);
-                draw_aa_text_on_bgra(
-                    scratch,
-                    buf,
-                    w,
-                    h,
-                    rx + (rw - badge_w) / 2,
-                    ry + (rh - badge_h) / 2,
-                    badge_w,
-                    badge_h,
-                    &num,
-                    22,
-                    [255, 255, 255],
-                );
             }
 
             if let Some(target) = state.target_rect {
@@ -1229,26 +1291,43 @@ fn paint_dynamic_layer(
                         (hi_a as u16 * 3 / 4) as u8,
                     );
                 }
-                stroke_rect(buf, w, h, rx, ry, rw, rh, 3, bd[0], bd[1], bd[2], 245);
+                stroke_rect(buf, w, h, rx, ry, rw, rh, line_3, bd[0], bd[1], bd[2], 245);
             }
         }
     }
 
     if let Some(toast) = state.toast_text {
-        let pill_w = ((toast.chars().count() as i32) * 11 + 48).clamp(160, (w - 40).max(160));
-        let pill_h = 40;
+        let min_w = scale_px(160, scale);
+        let pad_w = scale_px(48, scale);
+        let char_w = scale_px(11, scale);
+        let pill_w = ((toast.chars().count() as i32) * char_w + pad_w)
+            .clamp(min_w, (w - scale_px(40, scale)).max(min_w));
+        let pill_h = scale_px(40, scale);
         let px = (w - pill_w) / 2;
-        let py = 22;
-        fill_rounded_rect(buf, w, h, px, py, pill_w, pill_h, 10, 15, 23, 42, 235);
+        let py = scale_px(22, scale);
+        fill_rounded_rect(
+            buf,
+            w,
+            h,
+            px,
+            py,
+            pill_w,
+            pill_h,
+            scale_px(10, scale),
+            15,
+            23,
+            42,
+            235,
+        );
         stroke_rect(
             buf,
             w,
             h,
-            px + 2,
-            py + 2,
-            pill_w - 4,
-            pill_h - 4,
-            1,
+            px + line_2,
+            py + line_2,
+            (pill_w - line_2 * 2).max(4),
+            (pill_h - line_2 * 2).max(4),
+            line_1,
             bd[0],
             bd[1],
             bd[2],
@@ -1264,7 +1343,7 @@ fn paint_dynamic_layer(
             pill_w,
             pill_h,
             toast,
-            17,
+            scale_px(17, scale),
             [248, 250, 252],
         );
     }
@@ -1368,6 +1447,7 @@ mod tests {
         let active = HashSet::new();
         let state = OverlayRenderState {
             work,
+            dpi_scale: 1.0,
             layout: &layout,
             style: &style,
             grid_anchor: Some((0, 0)),
@@ -1393,5 +1473,13 @@ mod tests {
         assert!(overlay.is_visible());
         assert!(overlay.has_allocated_buffers());
         overlay.hide();
+    }
+
+    #[test]
+    fn scale_px_clamps_and_scales_proportionally() {
+        assert_eq!(scale_px(16, 1.0), 16);
+        assert_eq!(scale_px(16, 1.5), 24);
+        assert_eq!(scale_px(16, 2.0), 32);
+        assert_eq!(scale_px(1, 0.5), 1);
     }
 }

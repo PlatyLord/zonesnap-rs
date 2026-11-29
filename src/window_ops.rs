@@ -23,9 +23,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     ClipCursor, GetAncestor, GetClassNameW, GetWindowLongW, GetWindowRect,
     GetWindowThreadProcessId, IsHungAppWindow, IsWindow, IsWindowVisible, IsZoomed, PostMessageW,
     SendMessageTimeoutW, SetWindowPos, ShowWindow, WindowFromPoint, GA_ROOT, GWL_STYLE, HTCAPTION,
-    MINMAXINFO, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE,
-    SW_RESTORE, WM_CANCELMODE, WM_GETMINMAXINFO, WM_NCHITTEST, WS_CHILD, WS_MAXIMIZEBOX,
-    WS_THICKFRAME,
+    MINMAXINFO, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SW_MAXIMIZE, SW_RESTORE, WM_CANCELMODE, WM_GETMINMAXINFO, WM_NCHITTEST, WS_CHILD,
+    WS_MAXIMIZEBOX, WS_THICKFRAME,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,6 +209,77 @@ pub fn is_current_process_elevated() -> bool {
         }
         elev.TokenIsElevated != 0
     })
+}
+
+/// Single-`OpenProcess` check verifying both UIPI elevation compatibility and app exclusion for gestures.
+pub fn can_gesture_target(hwnd: HWND, excluded: &HashMap<String, ExclusionMode>) -> bool {
+    if hwnd.0.is_null() {
+        return false;
+    }
+    let self_elevated = is_current_process_elevated();
+    if self_elevated && excluded.is_empty() {
+        return true;
+    }
+    let mut pid: u32 = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+    }
+    if pid == 0 {
+        return false;
+    }
+    let Ok(proc_handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) })
+    else {
+        return false;
+    };
+    let _proc_guard = HandleGuard(proc_handle);
+
+    if !self_elevated {
+        let mut token = HANDLE::default();
+        if unsafe { OpenProcessToken(proc_handle, TOKEN_QUERY, &mut token) }.is_err() {
+            return false;
+        }
+        let _tok_guard = HandleGuard(token);
+        let mut elev = TOKEN_ELEVATION::default();
+        let mut ret_len = 0u32;
+        if unsafe {
+            GetTokenInformation(
+                token,
+                TokenElevation,
+                Some(&mut elev as *mut TOKEN_ELEVATION as *mut c_void),
+                std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+                &mut ret_len,
+            )
+        }
+        .is_err()
+        {
+            return false;
+        }
+        if elev.TokenIsElevated != 0 {
+            return false;
+        }
+    }
+
+    if !excluded.is_empty() {
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let ok = unsafe {
+            QueryFullProcessImageNameW(
+                proc_handle,
+                PROCESS_NAME_WIN32,
+                PWSTR(buf.as_mut_ptr()),
+                &mut len,
+            )
+        };
+        if ok.is_ok() && len > 0 {
+            let full = String::from_utf16_lossy(&buf[..len as usize]);
+            let base = full.rsplit(['\\', '/']).next().unwrap_or(&full);
+            if excluded.contains_key(&base.to_ascii_lowercase()) {
+                return false;
+            }
+        }
+    }
+
+    true
 }
 
 /// Returns false if `hwnd` belongs to an elevated/protected process that a non-elevated ZoneSnap cannot resize under UIPI.
@@ -469,6 +540,44 @@ pub fn restore_unsnapped_window(
         );
     }
     Some(restored)
+}
+
+/// Restore a previously snapped window's cached dimensions as soon as a standard title-bar drag starts,
+/// keeping its origin synchronized with Windows' modal drag loop so releasing the mouse never teleports it.
+pub fn restore_unsnapped_window_for_standard_drag(
+    hwnd: HWND,
+    cursor_x: i32,
+    snapped_cache: &mut HashMap<isize, Rect>,
+) -> Option<Rect> {
+    let key = hwnd_to_isize(hwnd);
+    if unsafe { IsZoomed(hwnd).as_bool() } {
+        snapped_cache.remove(&key);
+        return None;
+    }
+    let orig = snapped_cache.remove(&key)?;
+    let w = orig.width().max(160);
+    let h = orig.height().max(100);
+    let cur = get_window_rect(hwnd)?;
+    let keep_origin = cursor_x >= cur.left && cursor_x <= cur.left + w - 24;
+    let new_left = if keep_origin {
+        cur.left
+    } else {
+        cursor_x - w / 2
+    };
+    let flags = if keep_origin {
+        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE
+    } else {
+        SWP_NOZORDER | SWP_NOACTIVATE
+    };
+    unsafe {
+        let _ = SetWindowPos(hwnd, HWND::default(), new_left, cur.top, w, h, flags);
+    }
+    Some(Rect {
+        left: new_left,
+        top: cur.top,
+        right: new_left + w,
+        bottom: cur.top + h,
+    })
 }
 
 /// Ask a window to cancel any modal drag/menu loop (`WM_CANCELMODE`) asynchronously.

@@ -12,7 +12,7 @@ mod startup;
 mod tray;
 mod window_ops;
 
-use crate::config::{config_modified_time, config_path, Config, EdgeResizeConfig, LayoutMode};
+use crate::config::{config_modified_time, config_path, Config, EdgeResizeConfig, Layout, LayoutMode};
 use crate::edge_resize::{
     EdgeResizeManager, WM_ZONESNAP_FG_CHANGED, WM_ZONESNAP_HANDLE_DOWN, WM_ZONESNAP_HANDLE_UP,
 };
@@ -33,13 +33,14 @@ use crate::tray::{
     WM_TRAYICON,
 };
 use crate::window_ops::{
-    cancel_modal_move, clip_cursor_to_monitor, compute_resized_rect, detect_nearest_corner,
-    detect_resize_edges, get_root_window_at, get_window_rect, hwnd_to_isize,
-    is_excluded_for_titlebar_snap, is_manageable_window, is_maximizable_window,
+    cancel_modal_move, can_resize_target_uipi, clip_cursor_to_monitor, compute_resized_rect,
+    detect_nearest_corner, detect_resize_edges, get_root_window_at, get_window_rect,
+    hwnd_to_isize, is_excluded_for_titlebar_snap, is_manageable_window, is_maximizable_window,
     is_resizable_window, is_titlebar_hit, is_valid_window, isize_to_hwnd,
     maximize_window_on_monitor, move_window_nosize, query_min_track_size,
     replay_mouse_button_click, resize_window, restore_if_maximized, restore_unsnapped_window,
-    send_menu_mask_key, snap_window_flush, unclip_cursor, ResizeEdges,
+    restore_unsnapped_window_for_standard_drag, send_menu_mask_key, snap_window_flush,
+    unclip_cursor, ResizeEdges,
 };
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -138,8 +139,6 @@ enum DragSession {
     },
     Standard {
         hwnd: isize,
-        start_x: i32,
-        start_y: i32,
     },
     AltMove {
         hwnd: isize,
@@ -170,6 +169,7 @@ struct OverlaySession {
     from_hotkey: bool,
     return_drag: DragSession,
     monitor: MonitorInfo,
+    grid_selecting: bool,
     grid_anchor: Option<(u32, u32)>,
     grid_current: Option<(u32, u32)>,
     shift_held: bool,
@@ -669,6 +669,7 @@ fn should_start_shift_merge(
             from_hotkey,
             return_drag,
             monitor: mon,
+            grid_selecting: false,
             grid_anchor: None,
             grid_current: None,
             shift_held,
@@ -697,13 +698,24 @@ fn should_start_shift_merge(
         sess.active_zones.clear();
         match &layout.mode {
             LayoutMode::DynamicGrid { cols, rows } => {
+                self.shared
+                    .hotkey_grid_mode
+                    .store(sess.from_hotkey, Ordering::Release);
                 let cell = grid_cell_at(sess.monitor.rc_work, *cols, *rows, x, y);
-                sess.grid_anchor = Some(cell);
+                if sess.from_hotkey {
+                    sess.grid_selecting = false;
+                    sess.grid_anchor = None;
+                } else {
+                    sess.grid_selecting = true;
+                    sess.grid_anchor = Some(cell);
+                }
                 sess.grid_current = Some(cell);
                 sess.target_rect =
                     Some(grid_span_rect(sess.monitor.rc_work, *cols, *rows, cell, cell));
             }
             LayoutMode::CustomZones { .. } => {
+                self.shared.hotkey_grid_mode.store(false, Ordering::Release);
+                sess.grid_selecting = false;
                 sess.grid_anchor = None;
                 sess.grid_current = None;
                 self.update_overlay_cursor(sess, x, y);
@@ -734,23 +746,33 @@ fn should_start_shift_merge(
             .active_layout_index
             .min(prof.layouts.len().saturating_sub(1));
         let layout = &prof.layouts[idx];
+        let dpi_scale = (sess.monitor.dpi_x as f32 / 96.0).clamp(1.0, 4.0);
 
         match &layout.mode {
             LayoutMode::DynamicGrid { cols, rows } => {
                 let cur = grid_cell_at(sess.monitor.rc_work, *cols, *rows, x, y);
-                let anchor = sess.grid_anchor.unwrap_or(cur);
-                sess.grid_anchor = Some(anchor);
-                sess.grid_current = Some(cur);
-                sess.target_rect = Some(grid_span_rect(
-                    sess.monitor.rc_work,
-                    *cols,
-                    *rows,
-                    anchor,
-                    cur,
-                ));
+                if sess.from_hotkey && !sess.grid_selecting {
+                    sess.grid_anchor = None;
+                    sess.grid_current = Some(cur);
+                    sess.target_rect =
+                        Some(grid_span_rect(sess.monitor.rc_work, *cols, *rows, cur, cur));
+                } else {
+                    let anchor = sess.grid_anchor.unwrap_or(cur);
+                    sess.grid_anchor = Some(anchor);
+                    sess.grid_current = Some(cur);
+                    sess.target_rect = Some(grid_span_rect(
+                        sess.monitor.rc_work,
+                        *cols,
+                        *rows,
+                        anchor,
+                        cur,
+                    ));
+                }
             }
             LayoutMode::CustomZones { zones } => {
-                let hits = hit_test_custom_zones(sess.monitor.rc_work, zones, x, y, 16);
+                let border_thresh = (16.0 * dpi_scale).round() as i32;
+                let hits =
+                    hit_test_custom_zones(sess.monitor.rc_work, zones, x, y, border_thresh);
                 if sess.shift_held {
                     for h in hits {
                         if !sess.merged_zones.contains(&h) {
@@ -796,8 +818,10 @@ fn should_start_shift_merge(
             return;
         }
         let layout = &prof.layouts[prof.active_layout_index.min(prof.layouts.len() - 1)];
+        let dpi_scale = (sess.monitor.dpi_x as f32 / 96.0).clamp(1.0, 4.0);
         let render_state = OverlayRenderState {
             work: sess.monitor.rc_work,
+            dpi_scale,
             layout,
             style: &self.config.appearance,
             grid_anchor: sess.grid_anchor,
@@ -823,16 +847,8 @@ fn should_start_shift_merge(
             self.end_drag();
         } else {
             match sess.return_drag {
-                DragSession::Standard {
-                    hwnd,
-                    start_x,
-                    start_y,
-                } => {
-                    self.drag = DragSession::Standard {
-                        hwnd,
-                        start_x,
-                        start_y,
-                    };
+                DragSession::Standard { hwnd } => {
+                    self.drag = DragSession::Standard { hwnd };
                     self.shared.set_mode(HookMode::StandardDragging);
                 }
                 DragSession::AltMove {
@@ -983,7 +999,7 @@ fn should_start_shift_merge(
                 let root = unsafe { GetAncestor(fg, GA_ROOT) };
                 let target = if root.0.is_null() { fg } else { root };
                 let overlay_hwnd = self.shared.overlay_hwnd.load(Ordering::Acquire);
-                if !is_manageable_window(target, overlay_hwnd) {
+                if !is_manageable_window(target, overlay_hwnd) || !can_resize_target_uipi(target) {
                     return;
                 }
                 let excluded = self
@@ -1171,8 +1187,65 @@ fn should_start_shift_merge(
             HookEvent::CancelOverlay => {
                 self.cancel_overlay();
             }
+            HookEvent::OverlayHotkeyGridDown { x, y } => {
+                if let Some(mut sess) = self.overlay_session.take() {
+                    let key = sess.monitor.profile_key();
+                    if let Some(prof) = self.config.monitors.get(&key) {
+                        let idx = prof
+                            .active_layout_index
+                            .min(prof.layouts.len().saturating_sub(1));
+                        if let Some(Layout {
+                            mode: LayoutMode::DynamicGrid { cols, rows },
+                            ..
+                        }) = prof.layouts.get(idx)
+                        {
+                            let cell = grid_cell_at(sess.monitor.rc_work, *cols, *rows, x, y);
+                            sess.grid_selecting = true;
+                            sess.grid_anchor = Some(cell);
+                            sess.grid_current = Some(cell);
+                            sess.target_rect = Some(grid_span_rect(
+                                sess.monitor.rc_work,
+                                *cols,
+                                *rows,
+                                cell,
+                                cell,
+                            ));
+                        }
+                    }
+                    self.overlay_session = Some(sess);
+                    self.render_overlay();
+                }
+            }
             HookEvent::OverlayHotkeyConfirm { .. } => {
                 self.commit_overlay_snap();
+            }
+            HookEvent::OverlaySelectZone(zone_idx) => {
+                if let Some(mut sess) = self.overlay_session.take() {
+                    let key = sess.monitor.profile_key();
+                    let mut snapped_rect = None;
+                    if let Some(prof) = self.config.monitors.get(&key) {
+                        let idx = prof
+                            .active_layout_index
+                            .min(prof.layouts.len().saturating_sub(1));
+                        if let Some(Layout {
+                            mode: LayoutMode::CustomZones { zones },
+                            ..
+                        }) = prof.layouts.get(idx)
+                        {
+                            if let Some(z) = zones.get(zone_idx) {
+                                snapped_rect =
+                                    Some(custom_zone_pixel_rect(sess.monitor.rc_work, z.bounds));
+                            }
+                        }
+                    }
+                    if let Some(rect) = snapped_rect {
+                        sess.target_rect = Some(rect);
+                        self.overlay_session = Some(sess);
+                        self.commit_overlay_snap();
+                    } else {
+                        self.overlay_session = Some(sess);
+                    }
+                }
             }
             HookEvent::WheelCycle { delta } => {
                 self.cycle_layout(delta);
@@ -1205,7 +1278,7 @@ fn should_start_shift_merge(
                     self.update_cursor_lock(down, pt.x, pt.y);
                 }
             }
-            HookEvent::LeftUp { x, y } => {
+            HookEvent::LeftUp { .. } => {
                 if matches!(
                     self.drag,
                     DragSession::AltResize {
@@ -1217,7 +1290,7 @@ fn should_start_shift_merge(
                     return;
                 }
                 if let Some(sess) = &self.overlay_session {
-                    if !sess.from_hotkey {
+                    if !sess.from_hotkey || sess.grid_selecting {
                         self.commit_overlay_snap();
                         return;
                     }
@@ -1234,24 +1307,6 @@ fn should_start_shift_merge(
                     maximize_window_on_monitor(isize_to_hwnd(hwnd), &mon_clone);
                     self.end_drag();
                     return;
-                }
-                if let DragSession::Standard {
-                    hwnd,
-                    start_x,
-                    start_y,
-                } = self.drag
-                {
-                    if self.config.behavior.restore_on_unsnap
-                        && (x - start_x).abs() + (y - start_y).abs() > 6
-                    {
-                        restore_unsnapped_window(
-                            isize_to_hwnd(hwnd),
-                            x,
-                            y,
-                            &mut self.snapped_cache,
-                            false,
-                        );
-                    }
                 }
                 if matches!(
                     self.drag,
@@ -1320,11 +1375,14 @@ fn should_start_shift_merge(
                         .unwrap_or(false);
                     if titlebar_hit || moved {
                         self.edge_resize.hide_handle(&self.shared);
-                        self.drag = DragSession::Standard {
-                            hwnd,
-                            start_x,
-                            start_y,
-                        };
+                        if self.config.behavior.restore_on_unsnap {
+                            restore_unsnapped_window_for_standard_drag(
+                                target,
+                                x,
+                                &mut self.snapped_cache,
+                            );
+                        }
+                        self.drag = DragSession::Standard { hwnd };
                         self.shared.set_mode(HookMode::StandardDragging);
                         let lock_vk = self.shared.lock_mod_vk.load(Ordering::Acquire);
                         let lock_down = is_modifier_vk_down(lock_vk);
@@ -1356,8 +1414,12 @@ fn should_start_shift_merge(
                         if y <= mon.rc_work.top + 10 {
                             *maximize_target = Some(mon.clone());
                             cancel_overlay_idle_evict(self.daemon_hwnd);
-                            self.overlay
-                                .render_maximize_preview(mon.rc_work, &self.config.appearance);
+                            let dpi_scale = (mon.dpi_x as f32 / 96.0).clamp(1.0, 4.0);
+                            self.overlay.render_maximize_preview(
+                                mon.rc_work,
+                                &self.config.appearance,
+                                dpi_scale,
+                            );
                         } else if maximize_target.is_some()
                             && (y > mon.rc_work.top + 24
                                 || maximize_target
