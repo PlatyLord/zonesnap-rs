@@ -2,6 +2,16 @@
 
 All notable changes to ZoneSnap are documented in this file.
 
+## [v1.5.0] - 2026-11-29
+
+**Goal:** Add per-app granular exclusion modes so you can block `Alt`/mouse gestures in specific apps (like creative tools) while still snapping them by their title bar, with zero added memory overhead.
+
+### Added
+- **Per-App Exclusion Modes (`Block All` vs. `Allow Title-Bar Snap`):** Under **Appearance & Behavior → Excluded Applications**, each excluded app can now be set to **Block All** (completely hands-off—best for fullscreen games and Remote Desktop) or **Allow Title-Bar Snap** (blocks in-window `Alt`/mouse-button Move & Resize gestures and expanded resize borders while keeping title-bar drag + Right-Click snapping and the overlay hotkey working).
+- **Backwards-Compatible `zones.json` Rules:** Existing string entries like `"mstsc.exe"` continue to load as `Block All`; partial rules save cleanly as `{ "exe": "app.exe", "mode": "allow_titlebar_snap" }`.
+
+---
+
 ## [v1.4.1] - 2026-11-29
 
 **Goal:** Fix stuck `Shift` zone-merging when remapping the overlay hotkey to `Shift`, harden modifier state tracking across remapped hotkeys, and make `2×2` nearest-corner resizing the toggleable default.

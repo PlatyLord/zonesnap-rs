@@ -233,6 +233,7 @@ impl ExcludedAppRule {
         }
     }
 
+    #[cfg(test)]
     pub fn allow_titlebar_snap(exe: impl Into<String>) -> Self {
         Self {
             exe: exe.into(),
