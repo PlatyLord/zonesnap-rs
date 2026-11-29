@@ -24,6 +24,12 @@ impl HotkeySpec {
         let vk = parse_vk_str(&self.key)?;
         Some((mods, vk))
     }
+
+    pub fn uses_modifier_vk(&self, target_vk: i32) -> bool {
+        self.modifiers
+            .iter()
+            .any(|m| modifier_to_vk(m) == target_vk)
+    }
 }
 
 pub fn parse_modifier_str(s: &str) -> Option<HOT_KEY_MODIFIERS> {
@@ -174,5 +180,14 @@ mod tests {
         let (mods, vk) = spec.to_win32().expect("valid hotkey spec");
         assert_eq!(mods, MOD_NOREPEAT | MOD_WIN | MOD_ALT);
         assert_eq!(vk, b'Z' as u32);
+        assert!(!spec.uses_modifier_vk(VK_SHIFT.0 as i32));
+
+        let shift_spec = HotkeySpec {
+            modifiers: vec!["Shift".to_string(), "Alt".to_string()],
+            key: "Z".to_string(),
+        };
+        assert!(shift_spec.uses_modifier_vk(VK_SHIFT.0 as i32));
+        assert!(shift_spec.uses_modifier_vk(VK_MENU.0 as i32));
+        assert!(!shift_spec.uses_modifier_vk(VK_CONTROL.0 as i32));
     }
 }

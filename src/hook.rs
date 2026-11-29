@@ -188,6 +188,11 @@ impl HookSharedState {
         }
     }
 
+    pub fn sync_modifier_states(&self, ctrl_down: bool, shift_down: bool) {
+        self.last_ctrl_down.store(ctrl_down, Ordering::Release);
+        self.last_shift_down.store(shift_down, Ordering::Release);
+    }
+
     pub fn take_latest_move(&self) -> Option<(i32, i32)> {
         if self.move_dirty.swap(false, Ordering::AcqRel) {
             let packed = self.latest_move_packed.load(Ordering::Acquire);
@@ -214,7 +219,7 @@ fn unpack_point(packed: i64) -> (i32, i32) {
     ((packed >> 32) as i32, (packed & 0xFFFF_FFFF) as i32)
 }
 
-fn is_vk_down(vk: i32) -> bool {
+pub fn is_modifier_vk_down(vk: i32) -> bool {
     unsafe {
         if vk == VK_LWIN.0 as i32 || vk == VK_RWIN.0 as i32 {
             ((GetAsyncKeyState(VK_LWIN.0 as i32) as u16) & 0x8000 != 0)
@@ -225,8 +230,46 @@ fn is_vk_down(vk: i32) -> bool {
     }
 }
 
-fn is_shift_down() -> bool {
-    is_vk_down(VK_SHIFT.0 as i32)
+fn is_vk_down(vk: i32) -> bool {
+    is_modifier_vk_down(vk)
+}
+
+fn other_sibling_vk(released_vk: u32, mod_vk: i32) -> Option<i32> {
+    if mod_vk == VK_SHIFT.0 as i32 {
+        if released_vk == VK_LSHIFT.0 as u32 {
+            Some(VK_RSHIFT.0 as i32)
+        } else if released_vk == VK_RSHIFT.0 as u32 {
+            Some(VK_LSHIFT.0 as i32)
+        } else {
+            None
+        }
+    } else if mod_vk == VK_CONTROL.0 as i32 {
+        if released_vk == VK_LCONTROL.0 as u32 {
+            Some(VK_RCONTROL.0 as i32)
+        } else if released_vk == VK_RCONTROL.0 as u32 {
+            Some(VK_LCONTROL.0 as i32)
+        } else {
+            None
+        }
+    } else if mod_vk == VK_MENU.0 as i32 {
+        if released_vk == VK_LMENU.0 as u32 {
+            Some(VK_RMENU.0 as i32)
+        } else if released_vk == VK_RMENU.0 as u32 {
+            Some(VK_LMENU.0 as i32)
+        } else {
+            None
+        }
+    } else if mod_vk == VK_LWIN.0 as i32 || mod_vk == VK_RWIN.0 as i32 {
+        if released_vk == VK_LWIN.0 as u32 {
+            Some(VK_RWIN.0 as i32)
+        } else if released_vk == VK_RWIN.0 as u32 {
+            Some(VK_LWIN.0 as i32)
+        } else {
+            None
+        }
+    } else {
+        None
+    }
 }
 
 fn mouse_msg_to_vk_and_down(msg: u32, mouse_data: u32) -> Option<(i32, bool)> {
@@ -517,13 +560,22 @@ unsafe extern "system" fn keyboard_hook_proc(
     if mode != HookMode::Idle && (is_down || is_up) {
         let lock_vk = ctx.state.lock_mod_vk.load(Ordering::Acquire);
         if vk_matches_modifier(vk, lock_vk) {
-            let prev = ctx.state.last_ctrl_down.swap(is_down, Ordering::AcqRel);
-            if prev != is_down {
-                send_event(ctx, HookEvent::CtrlChanged(is_down));
+            let down_now = if is_down {
+                true
+            } else {
+                other_sibling_vk(vk, lock_vk).is_some_and(is_modifier_vk_down)
+            };
+            let prev = ctx.state.last_ctrl_down.swap(down_now, Ordering::AcqRel);
+            if prev != down_now {
+                send_event(ctx, HookEvent::CtrlChanged(down_now));
             }
         }
         if vk_matches_modifier(vk, VK_SHIFT.0 as i32) {
-            let down_now = if is_down { true } else { is_shift_down() };
+            let down_now = if is_down {
+                true
+            } else {
+                other_sibling_vk(vk, VK_SHIFT.0 as i32).is_some_and(is_modifier_vk_down)
+            };
             let prev = ctx.state.last_shift_down.swap(down_now, Ordering::AcqRel);
             if prev != down_now {
                 send_event(ctx, HookEvent::ShiftChanged(down_now));
@@ -641,5 +693,30 @@ mod tests {
         );
         assert_eq!(mouse_msg_to_vk_and_down(WM_XBUTTONDOWN, 3 << 16), None);
         assert_eq!(mouse_msg_to_vk_and_down(WM_LBUTTONDOWN, 0), None);
+    }
+
+    #[test]
+    fn other_sibling_vk_maps_left_right_modifier_pairs() {
+        assert_eq!(
+            other_sibling_vk(VK_LSHIFT.0 as u32, VK_SHIFT.0 as i32),
+            Some(VK_RSHIFT.0 as i32)
+        );
+        assert_eq!(
+            other_sibling_vk(VK_RSHIFT.0 as u32, VK_SHIFT.0 as i32),
+            Some(VK_LSHIFT.0 as i32)
+        );
+        assert_eq!(
+            other_sibling_vk(VK_LCONTROL.0 as u32, VK_CONTROL.0 as i32),
+            Some(VK_RCONTROL.0 as i32)
+        );
+        assert_eq!(
+            other_sibling_vk(VK_RMENU.0 as u32, VK_MENU.0 as i32),
+            Some(VK_LMENU.0 as i32)
+        );
+        assert_eq!(
+            other_sibling_vk(VK_LWIN.0 as u32, VK_LWIN.0 as i32),
+            Some(VK_RWIN.0 as i32)
+        );
+        assert_eq!(other_sibling_vk(VK_SHIFT.0 as u32, VK_SHIFT.0 as i32), None);
     }
 }

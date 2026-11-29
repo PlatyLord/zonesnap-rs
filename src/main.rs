@@ -16,7 +16,9 @@ use crate::config::{config_modified_time, config_path, Config, LayoutMode};
 use crate::edge_resize::{
     EdgeResizeManager, WM_ZONESNAP_FG_CHANGED, WM_ZONESNAP_HANDLE_DOWN, WM_ZONESNAP_HANDLE_UP,
 };
-use crate::hook::{HookEvent, HookMode, HookSharedState, HookThread, WM_ZONESNAP_EVENT};
+use crate::hook::{
+    is_modifier_vk_down, HookEvent, HookMode, HookSharedState, HookThread, WM_ZONESNAP_EVENT,
+};
 use crate::hotkeys::{
     is_mouse_vk, modifier_to_vk, optional_modifier_to_vk, HotkeyManager, HOTKEY_ACTIVATE_OVERLAY,
     HOTKEY_OPEN_SETTINGS,
@@ -54,7 +56,7 @@ use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
+use windows::Win32::UI::Input::KeyboardAndMouse::VK_SHIFT;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetAncestor,
     GetCursorPos, GetForegroundWindow, GetMessageW, KillTimer, PostQuitMessage, RegisterClassW,
@@ -509,17 +511,54 @@ impl DaemonState {
         }
     }
 
+fn should_start_shift_merge(
+    from_hotkey: bool,
+    hotkey_uses_shift: bool,
+    from_alt_move: bool,
+    move_mod_is_shift: bool,
+    shift_phys_down: bool,
+) -> bool {
+    if !shift_phys_down {
+        return false;
+    }
+    if from_hotkey && hotkey_uses_shift {
+        return false;
+    }
+    if !from_hotkey && from_alt_move && move_mod_is_shift {
+        return false;
+    }
+    true
+}
+
     fn show_overlay(&mut self, target_hwnd: isize, x: i32, y: i32, from_hotkey: bool) {
         self.edge_resize.hide_handle(&self.shared);
         let Some(mon) = find_monitor_at(&mut self.monitors, x, y) else {
             return;
         };
-        let shift_held = unsafe { ((GetAsyncKeyState(VK_SHIFT.0 as i32) as u16) & 0x8000) != 0 };
+        let lock_vk = self.shared.lock_mod_vk.load(Ordering::Acquire);
+        let lock_phys_down = is_modifier_vk_down(lock_vk);
+        let shift_phys_down = is_modifier_vk_down(VK_SHIFT.0 as i32);
+        self.shared.sync_modifier_states(lock_phys_down, shift_phys_down);
+
         let return_drag = if from_hotkey {
             DragSession::None
         } else {
             std::mem::replace(&mut self.drag, DragSession::None)
         };
+        let from_alt_move = matches!(return_drag, DragSession::AltMove { .. });
+        let hotkey_uses_shift = self
+            .config
+            .hotkeys
+            .activate_overlay
+            .uses_modifier_vk(VK_SHIFT.0 as i32);
+        let move_mod_is_shift = self.shared.move_mod_vk.load(Ordering::Acquire) == VK_SHIFT.0 as i32;
+        let shift_held = Self::should_start_shift_merge(
+            from_hotkey,
+            hotkey_uses_shift,
+            from_alt_move,
+            move_mod_is_shift,
+            shift_phys_down,
+        );
 
         let mut sess = OverlaySession {
             target_hwnd,
@@ -856,6 +895,11 @@ impl DaemonState {
                 unsafe {
                     let _ = GetCursorPos(&mut pt);
                 }
+                let lock_vk = self.shared.lock_mod_vk.load(Ordering::Acquire);
+                self.shared.sync_modifier_states(
+                    is_modifier_vk_down(lock_vk),
+                    is_modifier_vk_down(VK_SHIFT.0 as i32),
+                );
                 self.shared.set_mode(HookMode::OverlayFromHotkey);
                 self.show_overlay(hwnd_to_isize(target), pt.x, pt.y, true);
             }
@@ -952,9 +996,12 @@ impl DaemonState {
                     last_pos: None,
                     maximize_target: None,
                 };
+                let move_vk = self.shared.move_mod_vk.load(Ordering::Acquire);
                 let lock_vk = self.shared.lock_mod_vk.load(Ordering::Acquire);
-                let lock_down = unsafe { ((GetAsyncKeyState(lock_vk) as u16) & 0x8000) != 0 };
-                self.update_cursor_lock(lock_down, x, y);
+                let lock_down = is_modifier_vk_down(lock_vk);
+                let shift_down = is_modifier_vk_down(VK_SHIFT.0 as i32);
+                self.shared.sync_modifier_states(lock_down, shift_down);
+                self.update_cursor_lock(lock_down && lock_vk != move_vk, x, y);
             }
             HookEvent::StartAltResize { x, y, corner_mode } => {
                 self.edge_resize.hide_handle(&self.shared);
@@ -1172,8 +1219,9 @@ impl DaemonState {
                         };
                         self.shared.set_mode(HookMode::StandardDragging);
                         let lock_vk = self.shared.lock_mod_vk.load(Ordering::Acquire);
-                        let lock_down =
-                            unsafe { ((GetAsyncKeyState(lock_vk) as u16) & 0x8000) != 0 };
+                        let lock_down = is_modifier_vk_down(lock_vk);
+                        let shift_down = is_modifier_vk_down(VK_SHIFT.0 as i32);
+                        self.shared.sync_modifier_states(lock_down, shift_down);
                         self.update_cursor_lock(lock_down, x, y);
                     } else if dist > 24 {
                         self.end_drag();
@@ -1637,4 +1685,23 @@ fn main() {
         let _ = DestroyWindow(daemon_hwnd);
     }
     unclip_cursor();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DaemonState;
+
+    #[test]
+    fn shift_merge_ignores_trigger_shift_but_allows_intentional_shift() {
+        // Hotkey uses Shift (e.g. Shift+Alt+Z): don't start in merge mode
+        assert!(!DaemonState::should_start_shift_merge(true, true, false, false, true));
+        // AltMove hand-off when move modifier is Shift: don't start in merge mode
+        assert!(!DaemonState::should_start_shift_merge(false, false, true, true, true));
+        // Normal title-bar drag while holding Shift: start in merge mode
+        assert!(DaemonState::should_start_shift_merge(false, false, false, false, true));
+        // Non-Shift hotkey while holding Shift separately: start in merge mode
+        assert!(DaemonState::should_start_shift_merge(true, false, false, false, true));
+        // Shift not pressed at all: never start in merge mode
+        assert!(!DaemonState::should_start_shift_merge(false, false, false, false, false));
+    }
 }
