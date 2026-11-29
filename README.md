@@ -122,8 +122,8 @@ Windows already has basic window snapping, and tools like PowerToys FancyZones a
 | **Move Window Anywhere**            | `Alt + Left-Drag`                          | Swap `Alt` for `Ctrl`, `Shift`, `Win`, or `Mouse Back`/`Forward`/`Middle Click` |
 | **Drag-to-Top Maximize**            | `Alt + Left-Drag` to top edge              | Shows a Maximize preview; release `Left-Click` to maximize                      |
 | **Switch Move to Zone Snapping**    | Tap `Right-Click` during `Alt + Left-Drag` | Opens the zone overlay mid-drag                                                 |
-| **Resize from Nearest Edge/Corner** | `Alt + Right-Drag`                         | Grabs whichever edge or corner is closest to your cursor                        |
-| **Resize from Nearest Corner Only** | `Alt + Shift + Right-Drag`                 | Always resizes from the closest corner (`Shift` can be changed)                 |
+| **Resize from Nearest Corner**      | `Alt + Right-Drag`                         | Resizes from whichever corner is closest (can be switched to 3×3 edge/corner default in Settings) |
+| **Resize from Nearest Edge/Corner** | `Alt + Shift + Right-Drag`                 | Switches to single-edge or corner resize (`Shift` can be changed or flipped with the default)     |
 | **Lock Cursor to Active Monitor**   | Hold `Ctrl` while dragging                 | Stops your mouse from slipping onto another screen                              |
 | **Switch Layouts on Monitor**       | `Mouse Wheel` (overlay open)               | Cycles layouts live with a small on-screen label                                |
 | **Merge Custom Zones**              | Hold `Shift` or hover a shared border      | Combines zones into one larger area                                             |
@@ -204,7 +204,8 @@ Most people never need to touch any of this—the visual Settings window handles
     "open_settings": { "modifiers": ["Win", "Alt"], "key": "E" },
     "move_resize_modifier": "Alt",
     "monitor_lock_modifier": "Ctrl",
-    "corner_resize_modifier": "Shift"
+    "corner_resize_modifier": "Shift",
+    "resize_corner_default": true
   },
   "edge_resize": {
     "enabled": false,
@@ -267,7 +268,8 @@ Most people never need to touch any of this—the visual Settings window handles
 | `hotkeys`     | `open_settings`          | `Win+Alt+E`                      | Global hotkey to open Settings & Zone Editor                                                                                                    |
 | `hotkeys`     | `move_resize_modifier`   | `"Alt"`                          | Modifier for Move & Resize (`Alt`, `Ctrl`, `Shift`, `Win`, `Mouse Back`, `Mouse Forward`, `Middle Click`)                                       |
 | `hotkeys`     | `monitor_lock_modifier`  | `"Ctrl"`                         | Modifier to clamp cursor to monitor (`Ctrl`, `Shift`, `Alt`, `Win`)                                                                             |
-| `hotkeys`     | `corner_resize_modifier` | `"Shift"`                        | Extra modifier held during Move/Resize + `Right-Drag` to force nearest-corner resize (`Shift`, `Ctrl`, `Alt`, `Win`, `Disabled`)                |
+| `hotkeys`     | `corner_resize_modifier` | `"Shift"`                        | Extra modifier held during Move/Resize + `Right-Drag` to switch between 2×2 and 3×3 resize modes (`Shift`, `Ctrl`, `Alt`, `Win`, `Disabled`)   |
+| `hotkeys`     | `resize_corner_default`  | `true`                           | Use 2×2 nearest-corner resize by default (`true`) or 3×3 edge/corner resize (`false`); holding `corner_resize_modifier` switches to the other  |
 | `edge_resize` | `enabled`                | `false`                          | Enable outward-expanded resize hit-boxes around the foreground window (zero hooks/overhead when `false`)                                        |
 | `edge_resize` | `grab_padding_px`        | `10`                             | Outward grab ring thickness outside the window's visible DWM bounds in logical pixels (`4`–`32`)                                                |
 | `edge_resize` | `corners_only`           | `false`                          | Restrict expanded resize hit-boxes and handles to the four corners (`true`) or allow all 8 edges and corners (`false`)                          |

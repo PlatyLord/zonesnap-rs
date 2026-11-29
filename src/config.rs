@@ -304,6 +304,8 @@ pub struct HotkeysConfig {
     pub monitor_lock_modifier: String,
     #[serde(default = "default_corner_resize_modifier")]
     pub corner_resize_modifier: String,
+    #[serde(default = "default_true")]
+    pub resize_corner_default: bool,
 }
 
 fn default_corner_resize_modifier() -> String {
@@ -324,6 +326,7 @@ impl Default for HotkeysConfig {
             move_resize_modifier: "Alt".to_string(),
             monitor_lock_modifier: "Ctrl".to_string(),
             corner_resize_modifier: default_corner_resize_modifier(),
+            resize_corner_default: true,
         }
     }
 }
@@ -581,6 +584,7 @@ mod tests {
         assert_eq!(partial.edge_resize.handle_size_px, 20);
         assert_eq!(partial.edge_resize.handle_color, [56, 189, 248]);
         assert_eq!(partial.hotkeys.move_resize_modifier, "Alt");
+        assert!(partial.hotkeys.resize_corner_default);
         assert!(partial.monitors.contains_key(r"\\.\DISPLAY1_2560x1440"));
 
         let _ = std::fs::remove_file(&path);
@@ -629,6 +633,7 @@ mod tests {
         cfg.hotkeys.move_resize_modifier = "Mouse Back".to_string();
         cfg.hotkeys.monitor_lock_modifier = "Shift".to_string();
         cfg.hotkeys.corner_resize_modifier = "Win".to_string();
+        cfg.hotkeys.resize_corner_default = false;
         cfg.edge_resize.enabled = true;
         cfg.edge_resize.grab_padding_px = 14;
         cfg.edge_resize.corners_only = true;

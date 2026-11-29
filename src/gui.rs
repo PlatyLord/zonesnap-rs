@@ -1978,11 +1978,12 @@ impl SettingsApp {
                                     );
                                 }
                             });
-                        ui.label(
-                            egui::RichText::new("Left-Drag moves window; Right-Drag resizes from edge/corner")
-                                .small()
-                                .weak(),
-                        );
+                        let right_drag_hint = if self.config.hotkeys.resize_corner_default {
+                            "Left-Drag moves window; Right-Drag resizes from nearest corner (2x2)"
+                        } else {
+                            "Left-Drag moves window; Right-Drag resizes from edge/corner (3x3)"
+                        };
+                        ui.label(egui::RichText::new(right_drag_hint).small().weak());
                     });
                     if is_mouse_vk(modifier_to_vk(&self.config.hotkeys.move_resize_modifier)) {
                         ui.label(
@@ -2012,8 +2013,33 @@ impl SettingsApp {
                         );
                     });
                     ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Default Right-Drag Resize:");
+                        ui.selectable_value(
+                            &mut self.config.hotkeys.resize_corner_default,
+                            true,
+                            "Nearest Corner (2x2)",
+                        );
+                        ui.selectable_value(
+                            &mut self.config.hotkeys.resize_corner_default,
+                            false,
+                            "Edge & Corner (3x3)",
+                        );
+                    });
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        ui.label("Nearest-Corner Resize Modifier:");
+                        let (mod_label, mod_hint) = if self.config.hotkeys.resize_corner_default {
+                            (
+                                "Edge/Corner Resize Modifier (3x3):",
+                                "Hold with Move/Resize + Right-Drag to switch to 3x3 single-edge/corner resize",
+                            )
+                        } else {
+                            (
+                                "Nearest-Corner Resize Modifier (2x2):",
+                                "Hold with Move/Resize + Right-Drag to switch to 2x2 nearest-corner resize",
+                            )
+                        };
+                        ui.label(mod_label);
                         egui::ComboBox::from_id_salt("mod_corner_resize")
                             .selected_text(&self.config.hotkeys.corner_resize_modifier)
                             .show_ui(ui, |ui| {
@@ -2025,11 +2051,7 @@ impl SettingsApp {
                                     );
                                 }
                             });
-                        ui.label(
-                            egui::RichText::new("Hold with Move/Resize + Right-Drag to force 2x2 nearest-corner resize")
-                                .small()
-                                .weak(),
-                        );
+                        ui.label(egui::RichText::new(mod_hint).small().weak());
                     });
                     let warn_col = theme_palette(self.config.appearance.gui_theme).warn;
                     if self
@@ -2056,7 +2078,7 @@ impl SettingsApp {
                     {
                         ui.colored_label(
                             warn_col,
-                            "Warning: Move/Resize and Nearest-Corner Resize modifiers are set to the same key.",
+                            "Warning: Move/Resize and Alternate Resize modifiers are set to the same key.",
                         );
                     }
                 });
@@ -2076,10 +2098,38 @@ impl SettingsApp {
                     let corner_mod = &self.config.hotkeys.corner_resize_modifier;
                     let activate_hk = Self::format_hotkey(&self.config.hotkeys.activate_overlay);
                     let settings_hk = Self::format_hotkey(&self.config.hotkeys.open_settings);
-                    let corner_combo = if corner_mod.eq_ignore_ascii_case("Disabled") {
+                    let default_resize_combo = format!("{move_mod} + Right-Drag");
+                    let alt_resize_combo = if corner_mod.eq_ignore_ascii_case("Disabled") {
                         "Disabled".to_string()
                     } else {
                         format!("{move_mod} + {corner_mod} + Right-Drag")
+                    };
+                    let (resize_row_1, resize_row_2) = if self.config.hotkeys.resize_corner_default {
+                        (
+                            (
+                                "Nearest-Corner Resize (2x2)",
+                                default_resize_combo,
+                                "Splits window into 2x2 quadrants and always resizes from the nearest corner.",
+                            ),
+                            (
+                                "Edge / Corner Resize (3x3)",
+                                alt_resize_combo,
+                                "Divides window into a 3x3 grid: side edges resize one side; corners/center resize two.",
+                            ),
+                        )
+                    } else {
+                        (
+                            (
+                                "Edge / Corner Resize (3x3)",
+                                default_resize_combo,
+                                "Divides window into a 3x3 grid: side edges resize one side; corners/center resize two.",
+                            ),
+                            (
+                                "Nearest-Corner Resize (2x2)",
+                                alt_resize_combo,
+                                "Splits window into 2x2 quadrants and always resizes from the nearest corner.",
+                            ),
+                        )
                     };
 
                     let rows: [(&str, String, &str); 14] = [
@@ -2103,16 +2153,8 @@ impl SettingsApp {
                             format!("{move_mod} + Left-Drag + Right-Click"),
                             "Opens the zone overlay mid-drag; release Left-Click to snap into highlighted zone.",
                         ),
-                        (
-                            "Edge / Corner Resize (3x3)",
-                            format!("{move_mod} + Right-Drag"),
-                            "Divides window into a 3x3 grid: side edges resize one side; corners/center resize two.",
-                        ),
-                        (
-                            "Nearest-Corner Resize (2x2)",
-                            corner_combo,
-                            "Splits window into 2x2 quadrants and always resizes from the nearest corner.",
-                        ),
+                        resize_row_1,
+                        resize_row_2,
                         (
                             "Monitor-Lock Cursor",
                             format!("Hold {lock_mod} while dragging"),

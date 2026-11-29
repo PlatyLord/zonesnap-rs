@@ -511,6 +511,10 @@ impl DaemonState {
         }
     }
 
+fn should_use_corner_resize(resize_corner_default: bool, alt_mod_held: bool) -> bool {
+    resize_corner_default ^ alt_mod_held
+}
+
 fn should_start_shift_merge(
     from_hotkey: bool,
     hotkey_uses_shift: bool,
@@ -1024,7 +1028,11 @@ fn should_start_shift_merge(
                 };
                 self.snapped_cache.remove(&hwnd_to_isize(hwnd));
                 let (min_w, min_h) = query_min_track_size(hwnd);
-                let edges = if corner_mode {
+                let use_corner_2x2 = Self::should_use_corner_resize(
+                    self.config.hotkeys.resize_corner_default,
+                    corner_mode,
+                );
+                let edges = if use_corner_2x2 {
                     detect_nearest_corner(orig_rect, x, y)
                 } else {
                     detect_resize_edges(orig_rect, x, y)
@@ -1703,5 +1711,15 @@ mod tests {
         assert!(DaemonState::should_start_shift_merge(true, false, false, false, true));
         // Shift not pressed at all: never start in merge mode
         assert!(!DaemonState::should_start_shift_merge(false, false, false, false, false));
+    }
+
+    #[test]
+    fn resize_mode_xor_flips_between_2x2_and_3x3() {
+        // Default 2x2: normal Right-Drag -> 2x2, holding modifier -> 3x3
+        assert!(DaemonState::should_use_corner_resize(true, false));
+        assert!(!DaemonState::should_use_corner_resize(true, true));
+        // Default 3x3: normal Right-Drag -> 3x3, holding modifier -> 2x2
+        assert!(!DaemonState::should_use_corner_resize(false, false));
+        assert!(DaemonState::should_use_corner_resize(false, true));
     }
 }
