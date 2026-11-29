@@ -42,15 +42,15 @@
 
 ## Why ZoneSnap?
 
-Windows already has basic window snapping, and tools like PowerToys FancyZones add custom layouts, so why use this instead?
+Windows already has basic window snapping, and tools like PowerToys FancyZones add custom layouts. ZoneSnap keeps things simple, portable, and fast:
 
-- **Just one file, no install:** Download `zonesnap.exe` (~4 MB) and run it from any folder or even a USB stick. Your settings live in a single `zones.json` file right next to it, and starting with Windows is off by default so it won't leave files behind unless you opt in.
-- **Barely uses any RAM:** While sitting in the background, it uses around 1–3 MB of memory (compared to hundreds of MB for bigger suites like PowerToys), so you won't feel it running.
-- **Two ways to snap windows:** Use **Dynamic Grid** to drag across a grid and size a window on the spot, or **Custom Zones** to build your own reusable layouts. You can also merge zones by holding `Shift` (or hovering over a shared border), or put smaller drop targets inside bigger zones when layouts overlap.
-- **Move and resize from anywhere:** Hold `Alt` and left-drag anywhere inside a window to move it, or right-drag to resize from the nearest corner (you can switch the default to edge/corner resizing anytime in Settings). Don't want to touch the keyboard? Swap `Alt` for a spare mouse button (`Back`, `Forward`, or `Middle Click`) and do it all one-handed.
-- **Lines up cleanly across multiple screens:** Windows sit flush edge-to-edge without the weird invisible border gaps Windows 10 and 11 usually leave behind, even if your monitors have different sizes or zoom levels. Hold `Ctrl` while dragging to stop your mouse slipping onto another screen, and pull a snapped window away to restore its old size.
-- **Easier-to-grab window edges (optional):** If you're sick of trying to click the thin edges of Windows 11 windows, you can turn on wider invisible resize borders around your active window, with optional circular grab handles. It's turned off by default so it doesn't use extra resources unless you want it.
-- **Built-in visual editor:** Switch layouts for each monitor from the system tray, or open the settings window to draw color-coded zones with live corner coordinates, change shortcuts, adjust text size, toggle Windows startup, and pick from 10 light and dark themes.
+- **One file, no install:** Drop `zonesnap.exe` (~4 MB) into any folder or onto a USB stick. All settings stay in a single `zones.json` file beside it, and Windows startup stays off unless you choose it.
+- **Tiny memory footprint:** Uses around 1–3 MB of RAM in the background—light enough that you never notice it running.
+- **Two ways to snap:** Stretch a window across cells on a **Dynamic Grid**, or build reusable **Custom Zones** with smaller drop pads (`Trigger` areas), `Shift` / border merging, and `1`–`9` keyboard snapping.
+- **Move and resize from anywhere:** Hold `Alt` and left-drag anywhere inside a window to move it, or right-drag to resize from the nearest corner (or switch to edge/corner resizing in Settings). You can also swap `Alt` for `Mouse Back`, `Forward`, or `Middle Click` to do everything one-handed.
+- **Clean multi-monitor alignment:** Windows snap flush edge-to-edge without the invisible Windows 10/11 border gaps, even across monitors with different zoom levels. Hold `Ctrl` while dragging to keep your mouse on one screen, and pull a snapped window away to restore its previous size.
+- **Optional wider resize borders:** Turn on **Expanded Resize Borders** to widen the hard-to-grab edges of your active window, with optional floating circular handles (zero overhead when off).
+- **Visual editor & quick tray controls:** Left-click the tray icon for the visual editor (with percentage coordinates, `Ctrl + Z` undo, shortcut settings, and 10 themes), or right-click to switch layouts per monitor or **Pause ZoneSnap** anytime.
 
 ---
 
@@ -78,7 +78,7 @@ Windows already has basic window snapping, and tools like PowerToys FancyZones a
     <td width="50%" align="center">
       <img src="docs/zonesnap-editor-multipanel.png" alt="Custom Zones and Custom Trigger Area Editor" width="100%" /><br />
       <strong>Custom Zones &amp; Trigger Area Editor</strong><br />
-      <sub>Draw color-coded zones with live corner coordinates and optional smaller drop pads.</sub>
+      <sub>Draw color-coded zones with percentage coordinates, undo, and optional drop pads.</sub>
     </td>
     <td width="50%" align="center">
       <img src="docs/zonesnap-editor-grid.png" alt="Dynamic Grid Editor" width="100%" /><br />
@@ -130,17 +130,18 @@ Windows already has basic window snapping, and tools like PowerToys FancyZones a
 | **Cancel Overlay**                  | `Esc` or a 2nd `Right-Click`               | Closes the overlay without moving the window                                    |
 | **Keyboard Overlay Trigger**        | `Win + Alt + Z`                            | Click/drag across Grid cells, click a Custom Zone, or press `1`–`9` / `Enter`   |
 | **Open Settings & Zone Editor**     | `Win + Alt + E` or Tray Left-Click         | Opens the visual editor and settings window                                     |
+| **Pause / Resume ZoneSnap**         | `Tray Right-Click → Pause ZoneSnap`        | Temporarily disables all hooks and hotkeys without closing ZoneSnap             |
 | **Save in Settings Editor**         | `Ctrl + S` or **Save & Apply**             | Saves `zones.json` and applies changes immediately (`Ctrl + Z` undoes layout edits) |
 
 <details>
 <summary><strong>More Tips &amp; Feature Details</strong></summary>
 
-- **One-handed mouse controls:** In **Shortcuts & Modifiers**, change `move_resize_modifier` to `Mouse Back`, `Mouse Forward`, or `Middle Click` so you can hold a mouse button instead of `Alt` to move, resize, maximize at the top edge, or trigger zones. Quick clicks without dragging still work normally as Back/Forward/Middle click.
-- **Wider resize borders & grab handles:** Turn on **Expanded Resize Borders** under **Appearance & Behavior** to add a wider invisible grab area around the outside of your active window (or corners only), plus an optional floating circular grab handle with custom size and color.
-- **Custom Trigger Areas & zone merging:** In Custom Zones mode, you can give a zone a smaller **Trigger** drop pad separate from its full snap area—great for putting a small Center Focus drop pad on top of side columns. Hover within `16px` of a shared border to auto-merge neighbouring zones, or hold `Shift` across multiple zones.
-- **Dynamic Grid & scroll cycling:** Dynamic Grid (`2×2` up to `24×16`, default `12×6`) starts at the cell where you opened the overlay and stretches to wherever you move your mouse. Scroll the mouse wheel while the overlay is up to cycle through layouts on that monitor.
+- **One-handed mouse controls:** In **Shortcuts & Modifiers**, change `move_resize_modifier` to `Mouse Back`, `Mouse Forward`, or `Middle Click` so you can hold a mouse button instead of `Alt` to move, resize, maximize at the top edge, or trigger zones. Quick clicks without dragging still work normally.
+- **Wider resize borders & grab handles:** Turn on **Expanded Resize Borders** under **Appearance & Behavior** to add a wider invisible grab ring around your active window (or corners only), plus an optional floating circular handle with custom size and color.
+- **Custom Trigger Areas & zone merging:** In Custom Zones mode, give a zone a smaller **Trigger** drop pad separate from its full snap area—great for placing a small Center Focus pad over side columns. Hover near a shared border (`16px`, scaled by monitor zoom) to auto-merge neighbouring zones, or hold `Shift` across multiple zones.
+- **Dynamic Grid, keyboard snap & scroll cycling:** When triggered mid-drag, Dynamic Grid (`2×2` to `24×16`, default `12×6`) anchors at your pointer and stretches to where you drop. When opened with `Win + Alt + Z`, hover to preview any cell and **click-and-drag** to span cells (or single-click for one cell)—and in Custom Zones mode, press **`1`–`9`** or **`Enter`**. Scroll the mouse wheel while the overlay is open to cycle layouts on that monitor.
 - **Start with Windows (Opt-In):** Under **Appearance & Behavior**, choose **Off** (default), **Standard (Startup Folder)** (`shell:startup`), or **Administrator (Task Scheduler)** (starts elevated at login with no UAC popup so you can snap Admin windows too). If you later move `zonesnap.exe`, Settings warns you and offers a one-click **Update to Current Location** button.
-- **Visual editor & themes:** Manage layouts per monitor (Add, Duplicate, Copy to Monitor, Presets, Split V/H, Custom Trigger toggle), pick from **10 themes** (`Dark`, `Light`, `Catppuccin Mocha/Macchiato/Frappé/Latte`, `Nord`, `Tokyo Night`, `Gruvbox Dark`, `Solarized Light`), click **Match Overlay Colors** to sync your overlay with your theme, scale the editor's text from `85%` to `175%`, and click the folder icon next to `Config:` to open the folder containing `zones.json`.
+- **Visual editor & themes:** Manage layouts per monitor using friendly display names (Add, Duplicate, Copy to Monitor, Presets, Split V/H, zone selector chips, `Delete` key, `Ctrl + Z` undo, percentage coordinates, and an unsaved-changes close check), pick from **10 themes** (`Dark`, `Light`, `Catppuccin Mocha/Macchiato/Frappé/Latte`, `Nord`, `Tokyo Night`, `Gruvbox Dark`, `Solarized Light`), click **Match Overlay Colors**, scale text from `85%` to `175%`, and click the folder icon next to `Config:` to open the folder containing `zones.json`.
 
 </details>
 
@@ -148,8 +149,9 @@ Windows already has basic window snapping, and tools like PowerToys FancyZones a
 
 ## Troubleshooting & FAQ
 
-- **A window run as Administrator won't snap or move:** Windows blocks normal apps from moving programs that were started as Administrator. Either run `zonesnap.exe` as Administrator manually, or turn on **Start with Windows → Administrator (Task Scheduler)** under **Appearance & Behavior**.
-- **Remote Desktop, fullscreen games, or apps using `Alt`/mouse shortcuts:** Add the `.exe` filename (like `mstsc.exe` or `blender.exe`) under **Appearance & Behavior → Excluded Applications** (or pick directly from **Pick Running App...**), or use **Pause ZoneSnap** in the tray menu for quick temporary toggling. Choose **Block All** so ZoneSnap ignores the app completely (best for games and Remote Desktop), or **Allow Title-Bar Snap** to block in-window `Alt`/mouse gestures while still letting you drag the title bar + Right-Click to snap.
+- **An Administrator window won't snap or move:** Windows blocks normal apps from moving elevated (Admin) programs. When running normally, ZoneSnap safely passes clicks straight through Admin windows so they aren't interrupted. To manage Admin windows too, run `zonesnap.exe` as Administrator or enable **Start with Windows → Administrator (Task Scheduler)** under **Appearance & Behavior**.
+- **Remote Desktop, fullscreen games, or apps using `Alt`/mouse shortcuts:** Add the `.exe` filename (like `mstsc.exe` or `blender.exe`) under **Appearance & Behavior → Excluded Applications** (or pick from **Pick Running App...**), or use **Pause ZoneSnap** in the tray menu for quick temporary toggling. Choose **Block All** to ignore the app completely, or **Allow Title-Bar Snap** to block in-window `Alt`/mouse gestures while keeping title-bar drag + Right-Click snapping working.
+- **Hotkey conflict or broken `zones.json` warning:** If another app already owns one of your shortcuts—or if a hand-edited `zones.json` has a syntax error—ZoneSnap shows a tray warning instead of failing silently or overwriting your file. Settings also asks you to confirm before saving over a malformed `zones.json`.
 - **Windows SmartScreen warns that the `.exe` is unrecognized:** ZoneSnap is free and open source, so it isn't signed with a paid code-signing certificate. You can double-check your download against the `sha256` hash listed next to `zonesnap.exe` on the GitHub Release page:
   ```powershell
   Get-FileHash -Algorithm SHA256 .\zonesnap.exe
@@ -167,10 +169,10 @@ Most people never need to touch any of this—the visual Settings window handles
 <summary><strong>Under the Hood (Performance &amp; Windows Internals)</strong></summary>
 
 - **Zero-dependency single executable:** Statically links the MSVC CRT via `.cargo/config.toml` and uses `#![windows_subsystem = "windows"]` so no console window flashes and no external DLLs, installer, registry entries, or `%APPDATA%` folders are created.
-- **~1–3 MB idle RAM:** Starts near ~1 MB and automatically evicts full-screen layered GDI overlay buffers and cached text scratch surfaces after 10 seconds of idle time.
+- **~1–3 MB idle RAM & fast dirty-rect overlay updates:** Starts near ~1 MB, evicts full-screen layered GDI overlay buffers and cached text scratch surfaces after 10 seconds of idle time, restores only changed pixels from the cached base layer, and submits partial dirty rectangles via `UpdateLayeredWindowIndirect` (`prcDirty`) with zero-allocation no-op checks.
 - **Separate Settings GUI process:** Opening Settings spawns `zonesnap.exe --settings` using `egui` / `eframe`. Closing the editor exits that subprocess completely, freeing all UI/GPU memory; clicking **Save & Apply** writes `zones.json` and sends a reload signal to the background daemon.
-- **Mixed-DPI & flush snapping:** Runs with `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`, snaps strictly inside each monitor's `rcWork` (never overlapping the taskbar), performs a second-pass `DWMWA_EXTENDED_FRAME_BOUNDS` adjustment across DPI boundaries to eliminate Windows 10/11 drop-shadow gaps, clamps the cursor with `ClipCursor` when holding `Ctrl`, and keys monitor profiles by `<device_name>_<width>x<height>`.
-- **Smooth resizing & responsive hooks:** The low-level hook thread (`WH_MOUSE_LL`) runs at `THREAD_PRIORITY_HIGHEST`, avoids process queries on ordinary clicks, queries real `WM_GETMINMAXINFO` limits with a non-blocking timeout (plus `IsHungAppWindow` guards), and paces resize updates with a final settle pass on mouse-up.
+- **Mixed-DPI & flush snapping:** Runs with `DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2`, scales live overlay badges, pills, strokes, and shared-border merge thresholds by monitor DPI, snaps strictly inside each monitor's `rcWork` (never overlapping the taskbar), performs a second-pass `DWMWA_EXTENDED_FRAME_BOUNDS` adjustment across DPI boundaries to eliminate Windows 10/11 drop-shadow gaps, clamps the cursor with `ClipCursor` when holding `Ctrl`, queries friendly display names via `EnumDisplayDevicesW`, and keeps monitor profiles keyed by `<device_name>_<width>x<height>`.
+- **Smooth resizing & responsive hooks:** The low-level hook thread (`WH_MOUSE_LL`) runs at `THREAD_PRIORITY_HIGHEST`, avoids process queries on ordinary clicks, uses a single-`OpenProcess` exclusion + UIPI elevation check on modifier gestures, queries real `WM_GETMINMAXINFO` limits with a non-blocking timeout (plus `IsHungAppWindow` guards), and paces resize updates with a final settle pass on mouse-up.
 - **Zero-overhead opt-in resize borders:** When `edge_resize.enabled` is `false`, ZoneSnap registers zero `SetWinEventHook` listeners, allocates zero GDI handles, and bails out with a single atomic check in the mouse hook. When enabled, it uses `SetWinEventHook` with integer bounding-ring math, UIPI checks, and occlusion guards so neighbouring windows stay interactive.
 - **Opt-in Windows startup:** Standard startup uses COM `IShellLinkW` to manage `ZoneSnap.lnk` inside `FOLDERID_Startup` (`shell:startup`) with zero Registry writes; Administrator startup registers a `HighestAvailable` Task Scheduler logon task (`ExecutionTimeLimit=PT0S`, battery limits disabled) via a one-time UAC-elevated helper (`--startup-admin-enable` / `--startup-admin-disable`). State is read live from Windows rather than stored in `zones.json`.
 
@@ -279,7 +281,7 @@ Most people never need to touch any of this—the visual Settings window handles
 | `monitors`    | `active_layout_index`    | `0`                              | 0-based index of the active layout for that monitor                                                                                             |
 | `monitors`    | `layouts`                | 3 starter layouts                | List of `dynamic_grid` (`cols`, `rows`) or `custom_zones` (`[x1, y1, x2, y2]` or `{ bounds, trigger }`)                                         |
 
-Supported hotkey `key` values: `A`–`Z`, `0`–`9`, `F1`–`F12`, `Space`, `Tab`, `Enter`, `Escape`, `Left`, `Right`, `Up`, `Down`.
+Supported hotkey `key` values: `A`–`Z`, `0`–`9`, `F1`–`F12`, `Space`, `Tab`, `Enter`, `Escape`, `Left`, `Right`, `Up`, `Down`. Global hotkeys require at least one modifier (`Win`, `Alt`, `Ctrl`, or `Shift`).
 
 </details>
 
