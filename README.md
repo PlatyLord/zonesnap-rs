@@ -149,7 +149,7 @@ Windows already has basic window snapping, and tools like PowerToys FancyZones a
 ## Troubleshooting & FAQ
 
 - **A window run as Administrator won't snap or move:** Windows blocks normal apps from moving programs that were started as Administrator. Either run `zonesnap.exe` as Administrator manually, or turn on **Start with Windows → Administrator (Task Scheduler)** under **Appearance & Behavior**.
-- **Remote Desktop or a fullscreen game acts weird with clicks:** Add its `.exe` filename (like `mstsc.exe` or `game.exe`) under **Appearance & Behavior → Excluded Applications** so ZoneSnap ignores it.
+- **Remote Desktop, fullscreen games, or apps using `Alt`/mouse shortcuts:** Add the `.exe` filename (like `mstsc.exe` or `blender.exe`) under **Appearance & Behavior → Excluded Applications**. Choose **Block All** so ZoneSnap ignores the app completely (best for games and Remote Desktop), or **Allow Title-Bar Snap** to block in-window `Alt`/mouse gestures while still letting you drag the title bar + Right-Click to snap.
 - **Windows SmartScreen warns that the `.exe` is unrecognized:** ZoneSnap is free and open source, so it isn't signed with a paid code-signing certificate. You can double-check your download against the `sha256` hash listed next to `zonesnap.exe` on the GitHub Release page:
   ```powershell
   Get-FileHash -Algorithm SHA256 .\zonesnap.exe
@@ -263,7 +263,7 @@ Most people never need to touch any of this—the visual Settings window handles
 | `appearance`  | `gui_theme`              | `"dark"`                         | Settings GUI theme (`dark`, `light`, `catppuccin_mocha`/`macchiato`/`frappe`/`latte`, `nord`, `tokyo_night`, `gruvbox_dark`, `solarized_light`) |
 | `behavior`    | `restore_on_unsnap`      | `true`                           | Restore original window size when dragged away                                                                                                  |
 | `behavior`    | `drag_top_maximize`      | `true`                           | Maximize window when Move + Left-Drag reaches the top edge of a monitor                                                                         |
-| `behavior`    | `excluded_apps`          | `["mstsc.exe", "vmconnect.exe"]` | Lowercase executable names where mouse hooks pass through untouched                                                                             |
+| `behavior`    | `excluded_apps`          | `["mstsc.exe", "vmconnect.exe"]` | List of `"app.exe"` (blocks everything) or `{ "exe": "app.exe", "mode": "allow_titlebar_snap" }` (blocks in-window move/resize gestures & expanded borders while keeping title-bar drag + Right-Click snapping and the overlay hotkey) |
 | `hotkeys`     | `activate_overlay`       | `Win+Alt+Z`                      | Global hotkey to open overlay for focused window                                                                                                |
 | `hotkeys`     | `open_settings`          | `Win+Alt+E`                      | Global hotkey to open Settings & Zone Editor                                                                                                    |
 | `hotkeys`     | `move_resize_modifier`   | `"Alt"`                          | Modifier for Move & Resize (`Alt`, `Ctrl`, `Shift`, `Win`, `Mouse Back`, `Mouse Forward`, `Middle Click`)                                       |
