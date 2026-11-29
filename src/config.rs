@@ -653,6 +653,7 @@ mod tests {
         MonitorInfo {
             hmonitor: 1,
             device_name: r"\\.\DISPLAY1".to_string(),
+            friendly_name: "Display 1".to_string(),
             rc_monitor: Rect {
                 left: 0,
                 top: 0,

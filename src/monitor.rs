@@ -1,9 +1,10 @@
 use serde::{Deserialize, Serialize};
 use std::ffi::c_void;
+use windows::core::PCWSTR;
 use windows::Win32::Foundation::{BOOL, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
-    EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, HDC, HMONITOR, MONITORINFOEXW,
-    MONITOR_DEFAULTTONEAREST,
+    EnumDisplayDevicesW, EnumDisplayMonitors, GetMonitorInfoW, MonitorFromPoint, DISPLAY_DEVICEW,
+    HDC, HMONITOR, MONITORINFOEXW, MONITOR_DEFAULTTONEAREST,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 
@@ -53,6 +54,7 @@ impl Rect {
 pub struct MonitorInfo {
     pub hmonitor: isize,
     pub device_name: String,
+    pub friendly_name: String,
     pub rc_monitor: Rect,
     pub rc_work: Rect,
     pub is_primary: bool,
@@ -70,6 +72,59 @@ impl MonitorInfo {
             self.rc_monitor.height()
         )
     }
+
+    /// Human-friendly display label for tray menus and Settings dropdowns.
+    pub fn display_label(&self) -> String {
+        let pri = if self.is_primary { " [Primary]" } else { "" };
+        format!(
+            "{} ({}x{}){}",
+            self.friendly_name,
+            self.rc_monitor.width(),
+            self.rc_monitor.height(),
+            pri
+        )
+    }
+}
+
+/// Convert raw Win32 device names like `\\.\DISPLAY1` into `Display 1`.
+pub fn clean_device_label(device_name: &str) -> String {
+    let trimmed = device_name.trim();
+    if trimmed.len() > 11 && trimmed[..11].eq_ignore_ascii_case(r"\\.\DISPLAY") {
+        let rest = trimmed[11..].trim();
+        if !rest.is_empty() {
+            return format!("Display {rest}");
+        }
+    }
+    trimmed.to_string()
+}
+
+/// Query a friendly monitor name (e.g. `Display 1 — LG ULTRAGEAR`), falling back to `Display 1`.
+pub fn friendly_monitor_name(device_name: &str) -> String {
+    let base = clean_device_label(device_name);
+    let w_dev: Vec<u16> = device_name
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut dd = DISPLAY_DEVICEW::default();
+    dd.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as u32;
+    let ok = unsafe { EnumDisplayDevicesW(PCWSTR(w_dev.as_ptr()), 0, &mut dd, 0) };
+    if ok.as_bool() {
+        let len = dd
+            .DeviceString
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(dd.DeviceString.len());
+        let model = String::from_utf16_lossy(&dd.DeviceString[..len])
+            .trim()
+            .to_string();
+        if !model.is_empty()
+            && !model.eq_ignore_ascii_case("Generic PnP Monitor")
+            && !model.eq_ignore_ascii_case("Generic Non-PnP Monitor")
+        {
+            return format!("{base} — {model}");
+        }
+    }
+    base
 }
 
 fn query_monitor_info(hmonitor: HMONITOR) -> Option<MonitorInfo> {
@@ -98,9 +153,11 @@ fn query_monitor_info(hmonitor: HMONITOR) -> Option<MonitorInfo> {
     }
 
     const MONITORINFOF_PRIMARY_FLAG: u32 = 1;
+    let friendly_name = friendly_monitor_name(&device_name);
     Some(MonitorInfo {
         hmonitor: hmonitor.0 as isize,
         device_name,
+        friendly_name,
         rc_monitor: Rect::from_win32(mi.monitorInfo.rcMonitor),
         rc_work: Rect::from_win32(mi.monitorInfo.rcWork),
         is_primary: (mi.monitorInfo.dwFlags & MONITORINFOF_PRIMARY_FLAG) != 0,
@@ -166,8 +223,11 @@ mod tests {
             assert!(m.rc_work.width() > 0);
             assert!(m.rc_work.height() > 0);
             assert!(!m.device_name.is_empty());
+            assert!(!m.friendly_name.is_empty());
             assert!(m.profile_key().contains('x'));
         }
+        assert_eq!(clean_device_label(r"\\.\DISPLAY1"), "Display 1");
+        assert_eq!(clean_device_label(r"\\.\display2"), "Display 2");
         let primary = monitors.iter().find(|m| m.is_primary).unwrap_or(&monitors[0]);
         let found = monitor_from_point(primary.rc_work.left + 10, primary.rc_work.top + 10);
         assert!(found.is_some());

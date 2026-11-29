@@ -264,14 +264,7 @@ impl DaemonState {
         for m in &monitors {
             let key = m.profile_key();
             if let Some(prof) = self.config.monitors.get(&key) {
-                let pri = if m.is_primary { " [Primary]" } else { "" };
-                let monitor_label = format!(
-                    "{} ({}x{}){}",
-                    m.device_name,
-                    m.rc_monitor.width(),
-                    m.rc_monitor.height(),
-                    pri
-                );
+                let monitor_label = m.display_label();
                 let active_idx = prof
                     .active_layout_index
                     .min(prof.layouts.len().saturating_sub(1));

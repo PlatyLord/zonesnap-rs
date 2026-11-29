@@ -105,12 +105,12 @@ Windows already has basic window snapping, and tools like PowerToys FancyZones a
 ## Quick Start
 
 1. **Download:** Grab `zonesnap.exe` from [Releases](https://github.com/PlatyLord/zonesnap-rs/releases) (see [CHANGELOG.md](CHANGELOG.md) for what's new).
-2. **Run it anywhere:** Put `zonesnap.exe` in any folder (or on a USB drive) and double-click it. It runs quietly in your system tray and creates `zones.json` in the same folder on first launch.
+2. **Run it anywhere:** Put `zonesnap.exe` in any folder (or on a USB drive) and double-click it. On first launch it creates `zones.json` in the same folder and opens **Settings & Visual Zone Editor** automatically; after that, it runs quietly in your system tray (and double-clicking `zonesnap.exe` again simply focuses Settings).
 3. **Start snapping:**
    - Drag any window's title bar and tap **Right-Click** (while still holding Left-Click) to show the zone overlay, move over a zone, and let go of **Left-Click** to snap.
-   - Or press **`Win + Alt + Z`** to open the overlay for your current window, then click a zone.
+   - Or press **`Win + Alt + Z`** to open the overlay for your current window, then click/drag across Dynamic Grid cells, click a Custom Zone, or press **`1`–`9`** / **`Enter`**.
 
-> **Tip:** Right-click the tray icon anytime to switch layouts per monitor, open **Configure Zones & Settings** (or double-click the icon), reload `zones.json`, or exit.
+> **Tip:** **Left-click** the tray icon anytime to open **Settings & Zone Editor**, or **right-click** it to switch layouts per monitor, **Pause ZoneSnap**, reload `zones.json`, or exit.
 
 ---
 
@@ -128,9 +128,9 @@ Windows already has basic window snapping, and tools like PowerToys FancyZones a
 | **Switch Layouts on Monitor**       | `Mouse Wheel` (overlay open)               | Cycles layouts live with a small on-screen label                                |
 | **Merge Custom Zones**              | Hold `Shift` or hover a shared border      | Combines zones into one larger area                                             |
 | **Cancel Overlay**                  | `Esc` or a 2nd `Right-Click`               | Closes the overlay without moving the window                                    |
-| **Keyboard Overlay Trigger**        | `Win + Alt + Z`                            | Opens overlay for the active window; `Left-Click` snaps                         |
-| **Open Settings & Zone Editor**     | `Win + Alt + E` or Tray Icon               | Opens the visual editor and settings window                                     |
-| **Save in Settings Editor**         | `Ctrl + S` or **Save & Apply**             | Saves `zones.json` and applies changes immediately                              |
+| **Keyboard Overlay Trigger**        | `Win + Alt + Z`                            | Click/drag across Grid cells, click a Custom Zone, or press `1`–`9` / `Enter`   |
+| **Open Settings & Zone Editor**     | `Win + Alt + E` or Tray Left-Click         | Opens the visual editor and settings window                                     |
+| **Save in Settings Editor**         | `Ctrl + S` or **Save & Apply**             | Saves `zones.json` and applies changes immediately (`Ctrl + Z` undoes layout edits) |
 
 <details>
 <summary><strong>More Tips &amp; Feature Details</strong></summary>
@@ -149,7 +149,7 @@ Windows already has basic window snapping, and tools like PowerToys FancyZones a
 ## Troubleshooting & FAQ
 
 - **A window run as Administrator won't snap or move:** Windows blocks normal apps from moving programs that were started as Administrator. Either run `zonesnap.exe` as Administrator manually, or turn on **Start with Windows → Administrator (Task Scheduler)** under **Appearance & Behavior**.
-- **Remote Desktop, fullscreen games, or apps using `Alt`/mouse shortcuts:** Add the `.exe` filename (like `mstsc.exe` or `blender.exe`) under **Appearance & Behavior → Excluded Applications**. Choose **Block All** so ZoneSnap ignores the app completely (best for games and Remote Desktop), or **Allow Title-Bar Snap** to block in-window `Alt`/mouse gestures while still letting you drag the title bar + Right-Click to snap.
+- **Remote Desktop, fullscreen games, or apps using `Alt`/mouse shortcuts:** Add the `.exe` filename (like `mstsc.exe` or `blender.exe`) under **Appearance & Behavior → Excluded Applications** (or pick directly from **Pick Running App...**), or use **Pause ZoneSnap** in the tray menu for quick temporary toggling. Choose **Block All** so ZoneSnap ignores the app completely (best for games and Remote Desktop), or **Allow Title-Bar Snap** to block in-window `Alt`/mouse gestures while still letting you drag the title bar + Right-Click to snap.
 - **Windows SmartScreen warns that the `.exe` is unrecognized:** ZoneSnap is free and open source, so it isn't signed with a paid code-signing certificate. You can double-check your download against the `sha256` hash listed next to `zonesnap.exe` on the GitHub Release page:
   ```powershell
   Get-FileHash -Algorithm SHA256 .\zonesnap.exe

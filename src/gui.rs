@@ -3,7 +3,7 @@ use crate::config::{
     ExclusionMode, GuiTheme, Layout, LayoutMode,
 };
 use crate::hotkeys::{is_mouse_vk, modifier_to_vk, HotkeySpec};
-use crate::monitor::{enumerate_monitors, MonitorInfo};
+use crate::monitor::{clean_device_label, enumerate_monitors, MonitorInfo};
 use crate::startup::{self, StartupMode, StartupStatus};
 use crate::window_ops::enumerate_running_window_exes;
 use eframe::egui::{self, Color32, Pos2, Rect as EguiRect, Sense, Stroke, Vec2};
@@ -916,10 +916,14 @@ impl SettingsApp {
             ui.label("Monitor:");
             let label_for = |k: &str| -> String {
                 if let Some(m) = self.monitors.iter().find(|m| m.profile_key() == k) {
-                    let pri = if m.is_primary { " [Primary]" } else { "" };
-                    format!("{} ({}x{}){}", m.device_name, m.rc_monitor.width(), m.rc_monitor.height(), pri)
+                    m.display_label()
                 } else if let Some(p) = self.config.monitors.get(k) {
-                    format!("{} ({}x{}) [Disconnected]", p.device_name, p.width, p.height)
+                    format!(
+                        "{} ({}x{}) [Disconnected]",
+                        clean_device_label(&p.device_name),
+                        p.width,
+                        p.height
+                    )
                 } else {
                     k.to_string()
                 }
@@ -1016,7 +1020,17 @@ impl SettingsApp {
             .monitors
             .iter()
             .filter(|(k, _)| *k != &self.selected_monitor_key)
-            .map(|(k, p)| (k.clone(), format!("{} ({}x{})", p.device_name, p.width, p.height)))
+            .map(|(k, p)| {
+                let lbl = self
+                    .monitors
+                    .iter()
+                    .find(|m| m.profile_key() == *k)
+                    .map(|m| m.display_label())
+                    .unwrap_or_else(|| {
+                        format!("{} ({}x{})", clean_device_label(&p.device_name), p.width, p.height)
+                    });
+                (k.clone(), lbl)
+            })
             .collect();
 
         let pre_edit_snap = self.config.clone();
@@ -1104,7 +1118,19 @@ impl SettingsApp {
                 while dest_prof.layouts.iter().any(|l| l.name == new_name) {
                     new_name.push_str(" (Copy)");
                 }
-                let dest_label = format!("{} ({}x{})", dest_prof.device_name, dest_prof.width, dest_prof.height);
+                let dest_label = self
+                    .monitors
+                    .iter()
+                    .find(|m| m.profile_key() == dest_key)
+                    .map(|m| m.display_label())
+                    .unwrap_or_else(|| {
+                        format!(
+                            "{} ({}x{})",
+                            clean_device_label(&dest_prof.device_name),
+                            dest_prof.width,
+                            dest_prof.height
+                        )
+                    });
                 dest_prof.layouts.push(Layout {
                     name: new_name.clone(),
                     mode: cloned_layout.mode,
@@ -2516,18 +2542,18 @@ impl SettingsApp {
                         ),
                         (
                             "Keyboard Zone Overlay",
-                            format!("{activate_hk} -> Left-Click"),
-                            "Opens overlay for the focused window; Left-Click snaps, Right-Click/Esc cancels.",
+                            format!("{activate_hk} -> Click/Drag or 1-9/Enter"),
+                            "Opens overlay for the focused window; Click/Drag (Grid) or 1-9/Enter (Zones) snaps, Right-Click/Esc cancels.",
                         ),
                         (
                             "Open Settings & Editor",
-                            format!("{settings_hk} or Tray Double-Click"),
+                            format!("{settings_hk} or Tray Left-Click"),
                             "Opens or focuses this visual layout editor and settings window.",
                         ),
                         (
-                            "Quick-Switch Layout",
-                            "Tray Right-Click -> Switch Layout".to_string(),
-                            "Switches the active layout for any connected monitor without opening Settings.",
+                            "Tray Layouts & Pause",
+                            "Tray Right-Click".to_string(),
+                            "Switch active layouts per monitor, Pause/Resume ZoneSnap, reload zones.json, or Exit.",
                         ),
                         (
                             "Save Settings",
@@ -2835,7 +2861,7 @@ impl SettingsApp {
                             ui.label("Grab Padding (px):");
                             ui.add(egui::Slider::new(
                                 &mut self.config.edge_resize.grab_padding_px,
-                                4..=24,
+                                4..=32,
                             ));
                         });
                         ui.checkbox(
@@ -2892,7 +2918,10 @@ impl SettingsApp {
                     );
                     ui.checkbox(
                         &mut self.config.behavior.drag_top_maximize,
-                        "Maximize window when Alt-dragging to the top edge of a monitor",
+                        format!(
+                            "Maximize window when {} + Left-Dragging to the top edge of a monitor",
+                            self.config.hotkeys.move_resize_modifier
+                        ),
                     );
                 });
 
@@ -3506,6 +3535,7 @@ mod tests {
         let qhd = MonitorInfo {
             hmonitor: 1,
             device_name: "DISPLAY1".to_string(),
+            friendly_name: "Display 1".to_string(),
             rc_monitor: Rect { left: 0, top: 0, right: 2560, bottom: 1440 },
             rc_work: Rect { left: 0, top: 0, right: 2560, bottom: 1392 },
             is_primary: true,
@@ -3517,6 +3547,7 @@ mod tests {
         let laptop = MonitorInfo {
             hmonitor: 2,
             device_name: "DISPLAY2".to_string(),
+            friendly_name: "Display 2".to_string(),
             rc_monitor: Rect { left: 0, top: 0, right: 1920, bottom: 1080 },
             rc_work: Rect { left: 0, top: 0, right: 1920, bottom: 1032 },
             is_primary: true,

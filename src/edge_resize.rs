@@ -878,6 +878,7 @@ impl EdgeResizeManager {
                     .unwrap_or(MonitorInfo {
                         hmonitor: 0,
                         device_name: String::new(),
+                        friendly_name: "Display".to_string(),
                         rc_monitor: dwm,
                         rc_work: dwm,
                         is_primary: true,
