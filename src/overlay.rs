@@ -15,9 +15,10 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, RegisterClassW, SetWindowPos, ShowWindow,
-    UpdateLayeredWindow, HWND_TOPMOST, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE,
-    SW_SHOWNA, ULW_ALPHA, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    UpdateLayeredWindow, UpdateLayeredWindowIndirect, HWND_TOPMOST, SWP_HIDEWINDOW,
+    SWP_NOACTIVATE, SWP_NOZORDER, SW_HIDE, SW_SHOWNA, ULW_ALPHA, UPDATELAYEREDWINDOWINFO,
+    WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 /// Map a screen coordinate `(x, y)` inside `work` to a 0-based grid cell `(col, row)`.
@@ -206,6 +207,21 @@ struct FrameKey {
     toast_text: Option<String>,
 }
 
+impl FrameKey {
+    fn matches(&self, state: &OverlayRenderState<'_>, dpi_scale_pct: u32) -> bool {
+        self.grid_current == state.grid_current
+            && self.grid_anchor == state.grid_anchor
+            && self.target_rect == state.target_rect
+            && self.work == state.work
+            && self.dpi_scale_pct == dpi_scale_pct
+            && self.toast_text.as_deref() == state.toast_text
+            && self.active_zones.len() == state.active_zones.len()
+            && self.active_zones.iter().all(|id| state.active_zones.contains(id))
+            && &self.style == state.style
+            && &self.layout == state.layout
+    }
+}
+
 struct TextScratch {
     hdc: HDC,
     hbmp: HBITMAP,
@@ -354,6 +370,8 @@ pub struct OverlayWindow {
     cached_base_key: Option<BaseLayerKey>,
     last_frame_key: Option<FrameKey>,
     last_maximize_key: Option<(Rect, OverlayStyle, u32)>,
+    prev_dirty_rect: Option<Rect>,
+    base_synced_in_dib: bool,
     text_scratch: TextScratch,
 }
 
@@ -415,6 +433,8 @@ impl OverlayWindow {
                 cached_base_key: None,
                 last_frame_key: None,
                 last_maximize_key: None,
+                prev_dirty_rect: None,
+                base_synced_in_dib: false,
                 text_scratch: TextScratch::new(),
             })
         }
@@ -446,6 +466,8 @@ impl OverlayWindow {
         self.bits_ptr = std::ptr::null_mut();
         self.buf_w = 0;
         self.buf_h = 0;
+        self.prev_dirty_rect = None;
+        self.base_synced_in_dib = false;
     }
 
     fn ensure_dib(&mut self, w: i32, h: i32) -> bool {
@@ -516,6 +538,8 @@ impl OverlayWindow {
         }
         self.last_frame_key = None;
         self.last_maximize_key = None;
+        self.prev_dirty_rect = None;
+        self.base_synced_in_dib = false;
     }
 
     pub fn has_allocated_buffers(&self) -> bool {
@@ -573,6 +597,8 @@ impl OverlayWindow {
         self.cached_base_key = None;
         self.last_frame_key = None;
         self.last_maximize_key = None;
+        self.prev_dirty_rect = None;
+        self.base_synced_in_dib = false;
         self.current_work = Rect::default();
     }
 
@@ -584,6 +610,8 @@ impl OverlayWindow {
             return;
         }
         self.last_frame_key = None;
+        self.prev_dirty_rect = None;
+        self.base_synced_in_dib = false;
 
         if work != self.current_work || !self.visible {
             self.show_for_monitor(work);
@@ -686,28 +714,21 @@ impl OverlayWindow {
 
     pub fn render(&mut self, state: &OverlayRenderState<'_>) {
         self.last_maximize_key = None;
-        let mut sorted_active: Vec<usize> = state.active_zones.iter().copied().collect();
-        sorted_active.sort_unstable();
         let dpi_scale = state.dpi_scale.clamp(1.0, 4.0);
         let dpi_scale_pct = (dpi_scale * 100.0).round() as u32;
 
-        let frame_key = FrameKey {
-            work: state.work,
-            dpi_scale_pct,
-            layout: state.layout.clone(),
-            style: state.style.clone(),
-            grid_anchor: state.grid_anchor,
-            grid_current: state.grid_current,
-            active_zones: sorted_active,
-            target_rect: state.target_rect,
-            toast_text: state.toast_text.map(str::to_string),
-        };
-
-        if self.visible && self.last_frame_key.as_ref() == Some(&frame_key) {
+        if self.visible
+            && self
+                .last_frame_key
+                .as_ref()
+                .is_some_and(|k| k.matches(state, dpi_scale_pct))
+        {
             return;
         }
 
-        if state.work != self.current_work || !self.visible {
+        let was_visible = self.visible;
+        let work_changed = state.work != self.current_work;
+        if work_changed || !was_visible {
             self.show_for_monitor(state.work);
         }
 
@@ -724,7 +745,9 @@ impl OverlayWindow {
             style: state.style.clone(),
         };
         let total_px = (w as usize) * (h as usize);
-        if self.cached_base_key.as_ref() != Some(&base_key) || self.cached_base.len() != total_px {
+        let base_rebuilt =
+            self.cached_base_key.as_ref() != Some(&base_key) || self.cached_base.len() != total_px;
+        if base_rebuilt {
             self.cached_base.resize(total_px, 0);
             paint_base_layer(
                 &mut self.text_scratch,
@@ -739,37 +762,79 @@ impl OverlayWindow {
             self.cached_base_key = Some(base_key);
         }
 
+        let full_update =
+            !was_visible || work_changed || base_rebuilt || !self.base_synced_in_dib;
+
         unsafe {
             let buf = std::slice::from_raw_parts_mut(self.bits_ptr, total_px);
-            buf.copy_from_slice(&self.cached_base);
-            paint_dynamic_layer(&mut self.text_scratch, buf, w, h, state);
-
-            let pt_dst = POINT {
-                x: state.work.left,
-                y: state.work.top,
+            let upload_dirty: Option<Rect> = if full_update {
+                buf.copy_from_slice(&self.cached_base);
+                self.base_synced_in_dib = true;
+                let new_dirty = paint_dynamic_layer(&mut self.text_scratch, buf, w, h, state);
+                self.prev_dirty_rect = new_dirty;
+                None
+            } else {
+                if let Some(prev) = self.prev_dirty_rect {
+                    restore_rect_from_base(buf, &self.cached_base, w, h, prev);
+                }
+                let new_dirty = paint_dynamic_layer(&mut self.text_scratch, buf, w, h, state);
+                let combined = match (self.prev_dirty_rect, new_dirty) {
+                    (Some(a), Some(b)) => union_rects(&[a, b]),
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (None, None) => None,
+                };
+                self.prev_dirty_rect = new_dirty;
+                combined
             };
-            let size = SIZE { cx: w, cy: h };
-            let pt_src = POINT { x: 0, y: 0 };
-            let blend = BLENDFUNCTION {
-                BlendOp: AC_SRC_OVER as u8,
-                BlendFlags: 0,
-                SourceConstantAlpha: 255,
-                AlphaFormat: AC_SRC_ALPHA as u8,
-            };
 
-            let _ = UpdateLayeredWindow(
-                self.hwnd,
-                HDC::default(),
-                Some(&pt_dst),
-                Some(&size),
-                self.mem_dc,
-                Some(&pt_src),
-                COLORREF(0),
-                Some(&blend),
-                ULW_ALPHA,
-            );
+            if full_update || upload_dirty.is_some() {
+                let pt_dst = POINT {
+                    x: state.work.left,
+                    y: state.work.top,
+                };
+                let size = SIZE { cx: w, cy: h };
+                let pt_src = POINT { x: 0, y: 0 };
+                let blend = BLENDFUNCTION {
+                    BlendOp: AC_SRC_OVER as u8,
+                    BlendFlags: 0,
+                    SourceConstantAlpha: 255,
+                    AlphaFormat: AC_SRC_ALPHA as u8,
+                };
+                let dirty_win = upload_dirty.map(|d| d.to_win32());
+                let prc_dirty = dirty_win
+                    .as_ref()
+                    .map(|r| r as *const RECT)
+                    .unwrap_or(std::ptr::null());
+                let info = UPDATELAYEREDWINDOWINFO {
+                    cbSize: std::mem::size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+                    hdcDst: HDC::default(),
+                    pptDst: &pt_dst,
+                    psize: &size,
+                    hdcSrc: self.mem_dc,
+                    pptSrc: &pt_src,
+                    crKey: COLORREF(0),
+                    pblend: &blend,
+                    dwFlags: ULW_ALPHA,
+                    prcDirty: prc_dirty,
+                };
+                let _ = UpdateLayeredWindowIndirect(self.hwnd, &info);
+            }
         }
-        self.last_frame_key = Some(frame_key);
+
+        let mut sorted_active: Vec<usize> = state.active_zones.iter().copied().collect();
+        sorted_active.sort_unstable();
+        self.last_frame_key = Some(FrameKey {
+            work: state.work,
+            dpi_scale_pct,
+            layout: state.layout.clone(),
+            style: state.style.clone(),
+            grid_anchor: state.grid_anchor,
+            grid_current: state.grid_current,
+            active_zones: sorted_active,
+            target_rect: state.target_rect,
+            toast_text: state.toast_text.map(str::to_string),
+        });
     }
 }
 
@@ -1158,13 +1223,61 @@ fn paint_base_layer(
     }
 }
 
+fn clamp_and_union_dirty(
+    acc: &mut Option<Rect>,
+    rx: i32,
+    ry: i32,
+    rw: i32,
+    rh: i32,
+    bw: i32,
+    bh: i32,
+) {
+    let left = rx.max(0);
+    let top = ry.max(0);
+    let right = (rx + rw).min(bw);
+    let bottom = (ry + rh).min(bh);
+    if left >= right || top >= bottom {
+        return;
+    }
+    let next = Rect {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    *acc = Some(match *acc {
+        Some(prev) => Rect {
+            left: prev.left.min(next.left),
+            top: prev.top.min(next.top),
+            right: prev.right.max(next.right),
+            bottom: prev.bottom.max(next.bottom),
+        },
+        None => next,
+    });
+}
+
+fn restore_rect_from_base(dst: &mut [u32], src: &[u32], bw: i32, bh: i32, r: Rect) {
+    let x0 = r.left.clamp(0, bw);
+    let x1 = r.right.clamp(0, bw);
+    let y0 = r.top.clamp(0, bh);
+    let y1 = r.bottom.clamp(0, bh);
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    for y in y0..y1 {
+        let start = (y * bw + x0) as usize;
+        let end = (y * bw + x1) as usize;
+        dst[start..end].copy_from_slice(&src[start..end]);
+    }
+}
+
 fn paint_dynamic_layer(
     scratch: &mut TextScratch,
     buf: &mut [u32],
     w: i32,
     h: i32,
     state: &OverlayRenderState<'_>,
-) {
+) -> Option<Rect> {
     let hi = state.style.highlight_color;
     let hi_a = (state.style.highlight_opacity.clamp(0.05, 0.95) * 255.0).round() as u8;
     let bd = state.style.border_color;
@@ -1172,6 +1285,7 @@ fn paint_dynamic_layer(
     let line_1 = scale_px(1, scale);
     let line_2 = scale_px(2, scale);
     let line_3 = scale_px(3, scale);
+    let mut dirty: Option<Rect> = None;
 
     match &state.layout.mode {
         LayoutMode::DynamicGrid { .. } => {
@@ -1182,6 +1296,7 @@ fn paint_dynamic_layer(
                 let rh = target.height();
                 fill_rect(buf, w, h, rx, ry, rw, rh, hi[0], hi[1], hi[2], hi_a);
                 stroke_rect(buf, w, h, rx, ry, rw, rh, line_2, bd[0], bd[1], bd[2], 235);
+                clamp_and_union_dirty(&mut dirty, rx, ry, rw, rh, w, h);
 
                 if let (Some(a), Some(c)) = (state.grid_anchor, state.grid_current) {
                     let span_cols = a.0.abs_diff(c.0) + 1;
@@ -1218,6 +1333,7 @@ fn paint_dynamic_layer(
                         scale_px(18, scale),
                         [248, 250, 252],
                     );
+                    clamp_and_union_dirty(&mut dirty, px, py, pill_w, pill_h, w, h);
                 }
             }
         }
@@ -1237,6 +1353,7 @@ fn paint_dynamic_layer(
 
                 fill_rect(buf, w, h, rx, ry, rw, rh, hi[0], hi[1], hi[2], hi_a);
                 stroke_rect(buf, w, h, rx, ry, rw, rh, line_2, bd[0], bd[1], bd[2], 220);
+                clamp_and_union_dirty(&mut dirty, rx, ry, rw, rh, w, h);
 
                 if z.has_custom_trigger() {
                     let tr = state.style.trigger_color;
@@ -1246,6 +1363,7 @@ fn paint_dynamic_layer(
                     let tw = (tpx.width() - gap * 2).max(4);
                     let th = (tpx.height() - gap * 2).max(4);
                     stroke_rect(buf, w, h, tx, ty, tw, th, line_2, tr[0], tr[1], tr[2], 235);
+                    clamp_and_union_dirty(&mut dirty, tx, ty, tw, th, w, h);
                 } else {
                     let num = format!("{}", idx + 1);
                     let badge_w = scale_px(44, scale).min(rw);
@@ -1292,6 +1410,7 @@ fn paint_dynamic_layer(
                     );
                 }
                 stroke_rect(buf, w, h, rx, ry, rw, rh, line_3, bd[0], bd[1], bd[2], 245);
+                clamp_and_union_dirty(&mut dirty, rx, ry, rw, rh, w, h);
             }
         }
     }
@@ -1346,7 +1465,10 @@ fn paint_dynamic_layer(
             scale_px(17, scale),
             [248, 250, 252],
         );
+        clamp_and_union_dirty(&mut dirty, px, py, pill_w, pill_h, w, h);
     }
+
+    dirty
 }
 
 #[cfg(test)]
@@ -1481,5 +1603,81 @@ mod tests {
         assert_eq!(scale_px(16, 1.5), 24);
         assert_eq!(scale_px(16, 2.0), 32);
         assert_eq!(scale_px(1, 0.5), 1);
+    }
+
+    #[test]
+    fn dirty_rect_restore_and_incremental_grid_render_have_zero_ghosting() {
+        let base: Vec<u32> = (0..(20 * 10)).map(|i| i as u32).collect();
+        let mut buf = base.clone();
+        // Paint outside & inside sub-rect
+        buf[0] = 0xDEAD_BEEF;
+        for y in 2..6 {
+            for x in 4..10 {
+                buf[y * 20 + x] = 0xFFFF_FFFF;
+            }
+        }
+        restore_rect_from_base(
+            &mut buf,
+            &base,
+            20,
+            10,
+            Rect {
+                left: 4,
+                top: 2,
+                right: 10,
+                bottom: 6,
+            },
+        );
+        // Untouched pixel outside dirty rect remains intact; inside rect matches base identically
+        assert_eq!(buf[0], 0xDEAD_BEEF);
+        for y in 2..6 {
+            for x in 4..10 {
+                assert_eq!(buf[y * 20 + x], base[y * 20 + x]);
+            }
+        }
+
+        // Incremental Dynamic Grid transitions restore clean base pixels on cell move
+        let mut overlay = OverlayWindow::new().expect("create overlay window");
+        let work = Rect {
+            left: 0,
+            top: 0,
+            right: 400,
+            bottom: 200,
+        };
+        let layout = Layout {
+            name: "Grid".to_string(),
+            mode: LayoutMode::DynamicGrid { cols: 4, rows: 2 },
+        };
+        let style = OverlayStyle::default();
+        let active = HashSet::new();
+        let s1 = OverlayRenderState {
+            work,
+            dpi_scale: 1.0,
+            layout: &layout,
+            style: &style,
+            grid_anchor: Some((0, 0)),
+            grid_current: Some((0, 0)),
+            active_zones: &active,
+            target_rect: Some(grid_span_rect(work, 4, 2, (0, 0), (0, 0))),
+            toast_text: None,
+        };
+        overlay.render(&s1);
+        assert!(overlay.base_synced_in_dib);
+
+        let s2 = OverlayRenderState {
+            grid_anchor: Some((2, 1)),
+            grid_current: Some((3, 1)),
+            target_rect: Some(grid_span_rect(work, 4, 2, (2, 1), (3, 1))),
+            ..s1
+        };
+        overlay.render(&s2);
+
+        // Cell (0, 0) center pixel in the live DIB must match cached_base cleanly (no ghosting)
+        let dib_slice = unsafe {
+            std::slice::from_raw_parts(overlay.bits_ptr, (400 * 200) as usize)
+        };
+        let check_idx = 25 * 400 + 25;
+        assert_eq!(dib_slice[check_idx], overlay.cached_base[check_idx]);
+        overlay.hide();
     }
 }
