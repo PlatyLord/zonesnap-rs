@@ -1,7 +1,7 @@
 use crate::hotkeys::HotkeySpec;
 use crate::monitor::MonitorInfo;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -202,13 +202,89 @@ fn default_true() -> bool {
     true
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ExclusionMode {
+    #[default]
+    BlockAll,
+    AllowTitlebarSnap,
+}
+
+impl ExclusionMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::BlockAll => "Block All",
+            Self::AllowTitlebarSnap => "Allow Title-Bar Snap",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExcludedAppRule {
+    pub exe: String,
+    pub mode: ExclusionMode,
+}
+
+impl ExcludedAppRule {
+    pub fn block_all(exe: impl Into<String>) -> Self {
+        Self {
+            exe: exe.into(),
+            mode: ExclusionMode::BlockAll,
+        }
+    }
+
+    pub fn allow_titlebar_snap(exe: impl Into<String>) -> Self {
+        Self {
+            exe: exe.into(),
+            mode: ExclusionMode::AllowTitlebarSnap,
+        }
+    }
+}
+
+impl Serialize for ExcludedAppRule {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Detailed<'a> {
+            exe: &'a str,
+            mode: ExclusionMode,
+        }
+        match self.mode {
+            ExclusionMode::BlockAll => self.exe.serialize(serializer),
+            ExclusionMode::AllowTitlebarSnap => Detailed {
+                exe: &self.exe,
+                mode: self.mode,
+            }
+            .serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ExcludedAppRule {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Repr {
+            Legacy(String),
+            Detailed {
+                exe: String,
+                #[serde(default)]
+                mode: ExclusionMode,
+            },
+        }
+        match Repr::deserialize(deserializer)? {
+            Repr::Legacy(exe) => Ok(Self::block_all(exe)),
+            Repr::Detailed { exe, mode } => Ok(Self { exe, mode }),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct BehaviorConfig {
     pub restore_on_unsnap: bool,
     #[serde(default = "default_true")]
     pub drag_top_maximize: bool,
-    pub excluded_apps: Vec<String>,
+    pub excluded_apps: Vec<ExcludedAppRule>,
 }
 
 impl Default for BehaviorConfig {
@@ -216,7 +292,10 @@ impl Default for BehaviorConfig {
         Self {
             restore_on_unsnap: true,
             drag_top_maximize: true,
-            excluded_apps: vec!["mstsc.exe".to_string(), "vmconnect.exe".to_string()],
+            excluded_apps: vec![
+                ExcludedAppRule::block_all("mstsc.exe"),
+                ExcludedAppRule::block_all("vmconnect.exe"),
+            ],
         }
     }
 }
@@ -512,13 +591,15 @@ impl Config {
         file.sync_all()
     }
 
-    pub fn excluded_set(&self) -> HashSet<String> {
-        self.behavior
-            .excluded_apps
-            .iter()
-            .map(|s| s.trim().to_ascii_lowercase())
-            .filter(|s| !s.is_empty())
-            .collect()
+    pub fn excluded_map(&self) -> HashMap<String, ExclusionMode> {
+        let mut map = HashMap::with_capacity(self.behavior.excluded_apps.len());
+        for rule in &self.behavior.excluded_apps {
+            let exe = rule.exe.trim().to_ascii_lowercase();
+            if !exe.is_empty() {
+                map.insert(exe, rule.mode);
+            }
+        }
+        map
     }
 }
 
@@ -564,8 +645,11 @@ mod tests {
         assert!(path.exists());
         assert!(cfg.monitors.contains_key(r"\\.\DISPLAY1_2560x1440"));
         assert_eq!(
-            cfg.excluded_set(),
-            HashSet::from(["mstsc.exe".to_string(), "vmconnect.exe".to_string()])
+            cfg.excluded_map(),
+            HashMap::from([
+                ("mstsc.exe".to_string(), ExclusionMode::BlockAll),
+                ("vmconnect.exe".to_string(), ExclusionMode::BlockAll),
+            ])
         );
 
         let reloaded = Config::load_or_create_at(&path, &monitors);
@@ -625,7 +709,10 @@ mod tests {
         cfg.appearance.gui_theme = GuiTheme::CatppuccinMocha;
         cfg.behavior.restore_on_unsnap = false;
         cfg.behavior.drag_top_maximize = false;
-        cfg.behavior.excluded_apps = vec!["notepad.exe".to_string()];
+        cfg.behavior.excluded_apps = vec![
+            ExcludedAppRule::block_all("notepad.exe"),
+            ExcludedAppRule::allow_titlebar_snap("blender.exe"),
+        ];
         cfg.hotkeys.activate_overlay = HotkeySpec {
             modifiers: vec!["Ctrl".to_string(), "Alt".to_string()],
             key: "Q".to_string(),
@@ -677,5 +764,29 @@ mod tests {
         assert!(er.enabled);
         assert_eq!(er.grab_padding_px, 12);
         assert_eq!(er.handle_color, [166, 227, 161]);
+    }
+
+    #[test]
+    fn excluded_apps_legacy_strings_and_modes_round_trip() {
+        let json = r#"[
+            "mstsc.exe",
+            { "exe": "blender.exe", "mode": "allow_titlebar_snap" },
+            { "exe": "game.exe" }
+        ]"#;
+        let parsed: Vec<ExcludedAppRule> =
+            serde_json::from_str(json).expect("deserialize mixed excluded_apps");
+        assert_eq!(
+            parsed,
+            vec![
+                ExcludedAppRule::block_all("mstsc.exe"),
+                ExcludedAppRule::allow_titlebar_snap("blender.exe"),
+                ExcludedAppRule::block_all("game.exe"),
+            ]
+        );
+        let serialized = serde_json::to_string(&parsed).expect("serialize excluded_apps");
+        assert!(serialized.contains(r#""mstsc.exe""#));
+        assert!(serialized.contains(r#""allow_titlebar_snap""#));
+        let round_trip: Vec<ExcludedAppRule> = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(parsed, round_trip);
     }
 }

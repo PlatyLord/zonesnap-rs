@@ -1,5 +1,6 @@
+use crate::config::ExclusionMode;
 use crate::monitor::{MonitorInfo, Rect};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::OnceLock;
 use windows::core::PWSTR;
@@ -109,15 +110,37 @@ pub fn get_process_exe_name(hwnd: HWND) -> Option<String> {
     Some(base.to_ascii_lowercase())
 }
 
-/// Check whether `hwnd` belongs to an application listed in `excluded`.
-pub fn is_excluded_app(hwnd: HWND, excluded: &HashSet<String>) -> bool {
+/// Look up the configured exclusion mode for `hwnd`, if any.
+pub fn excluded_app_mode(
+    hwnd: HWND,
+    excluded: &HashMap<String, ExclusionMode>,
+) -> Option<ExclusionMode> {
     if excluded.is_empty() {
-        return false;
+        return None;
     }
-    match get_process_exe_name(hwnd) {
-        Some(name) => excluded.contains(&name),
-        None => false,
-    }
+    let name = get_process_exe_name(hwnd)?;
+    excluded.get(&name).copied()
+}
+
+fn mode_blocks_gestures(mode: Option<ExclusionMode>) -> bool {
+    mode.is_some()
+}
+
+fn mode_blocks_titlebar_snap(mode: Option<ExclusionMode>) -> bool {
+    mode == Some(ExclusionMode::BlockAll)
+}
+
+/// Check whether `hwnd` blocks in-window Move/Resize gestures and expanded resize borders.
+pub fn is_excluded_for_gestures(hwnd: HWND, excluded: &HashMap<String, ExclusionMode>) -> bool {
+    mode_blocks_gestures(excluded_app_mode(hwnd, excluded))
+}
+
+/// Check whether `hwnd` blocks title-bar drag + Right-Click snapping and the overlay hotkey.
+pub fn is_excluded_for_titlebar_snap(
+    hwnd: HWND,
+    excluded: &HashMap<String, ExclusionMode>,
+) -> bool {
+    mode_blocks_titlebar_snap(excluded_app_mode(hwnd, excluded))
 }
 
 fn get_window_class(hwnd: HWND) -> String {
@@ -907,5 +930,19 @@ mod tests {
         assert_eq!(clamp_min_track_size(40, 20), (120, 80));
         assert_eq!(clamp_min_track_size(420, 310), (420, 310));
         assert_eq!(clamp_min_track_size(2500, 1800), (1200, 900));
+    }
+
+    #[test]
+    fn exclusion_mode_predicates_match_expected_granularity() {
+        assert!(!mode_blocks_gestures(None));
+        assert!(!mode_blocks_titlebar_snap(None));
+
+        assert!(mode_blocks_gestures(Some(ExclusionMode::BlockAll)));
+        assert!(mode_blocks_titlebar_snap(Some(ExclusionMode::BlockAll)));
+
+        assert!(mode_blocks_gestures(Some(ExclusionMode::AllowTitlebarSnap)));
+        assert!(!mode_blocks_titlebar_snap(Some(
+            ExclusionMode::AllowTitlebarSnap
+        )));
     }
 }

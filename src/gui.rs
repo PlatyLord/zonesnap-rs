@@ -1,5 +1,6 @@
 use crate::config::{
-    config_path, format_hex_rgb, parse_hex_rgb, Config, CustomZone, GuiTheme, Layout, LayoutMode,
+    config_path, format_hex_rgb, parse_hex_rgb, Config, CustomZone, ExcludedAppRule,
+    ExclusionMode, GuiTheme, Layout, LayoutMode,
 };
 use crate::hotkeys::{is_mouse_vk, modifier_to_vk, HotkeySpec};
 use crate::monitor::{enumerate_monitors, MonitorInfo};
@@ -638,6 +639,7 @@ struct SettingsApp {
     snap_1pct: bool,
     tab: SettingsTab,
     new_excluded_app: String,
+    new_excluded_mode: ExclusionMode,
     applied_gui_scale: f32,
     applied_theme: Option<GuiTheme>,
     edge_handle_hex: String,
@@ -682,6 +684,7 @@ impl SettingsApp {
             snap_1pct: true,
             tab: SettingsTab::Layouts,
             new_excluded_app: String::new(),
+            new_excluded_mode: ExclusionMode::BlockAll,
             applied_gui_scale,
             applied_theme: None,
             edge_handle_hex,
@@ -2736,16 +2739,26 @@ impl SettingsApp {
                 ui.group(|ui| {
                     ui.label(egui::RichText::new("Excluded Applications (excluded_apps)").strong());
                     ui.label(
-                        egui::RichText::new("Mouse hooks pass through untouched for these process executables.")
-                            .small()
-                            .weak(),
+                        egui::RichText::new(
+                            "Choose Block All (best for fullscreen games & Remote Desktop) or Allow Title-Bar Snap (blocks Alt/mouse gestures inside the app while keeping title-bar drag + Right-Click snapping).",
+                        )
+                        .small()
+                        .weak(),
                     );
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.add(
                             egui::TextEdit::singleline(&mut self.new_excluded_app)
-                                .hint_text("e.g. game.exe")
-                                .desired_width(220.0),
+                                .hint_text("e.g. game.exe or blender.exe")
+                                .desired_width(190.0),
                         );
+                        egui::ComboBox::from_id_salt("new_excluded_mode")
+                            .selected_text(self.new_excluded_mode.label())
+                            .show_ui(ui, |ui| {
+                                for m in [ExclusionMode::BlockAll, ExclusionMode::AllowTitlebarSnap]
+                                {
+                                    ui.selectable_value(&mut self.new_excluded_mode, m, m.label());
+                                }
+                            });
                         if ui.button("Add").clicked() {
                             let norm = self.new_excluded_app.trim().to_ascii_lowercase();
                             if !norm.is_empty()
@@ -2754,9 +2767,12 @@ impl SettingsApp {
                                     .behavior
                                     .excluded_apps
                                     .iter()
-                                    .any(|x| x.eq_ignore_ascii_case(&norm))
+                                    .any(|rule| rule.exe.eq_ignore_ascii_case(&norm))
                             {
-                                self.config.behavior.excluded_apps.push(norm);
+                                self.config.behavior.excluded_apps.push(ExcludedAppRule {
+                                    exe: norm,
+                                    mode: self.new_excluded_mode,
+                                });
                             }
                             self.new_excluded_app.clear();
                         }
@@ -2767,12 +2783,23 @@ impl SettingsApp {
                     egui::ScrollArea::vertical()
                         .max_height(180.0)
                         .show(ui, |ui| {
-                            for (i, app) in self.config.behavior.excluded_apps.iter().enumerate() {
-                                ui.horizontal(|ui| {
+                            for (i, rule) in self.config.behavior.excluded_apps.iter_mut().enumerate()
+                            {
+                                ui.horizontal_wrapped(|ui| {
                                     if ui.small_button("Remove").clicked() {
                                         remove_idx = Some(i);
                                     }
-                                    ui.label(app);
+                                    ui.monospace(&rule.exe);
+                                    ui.selectable_value(
+                                        &mut rule.mode,
+                                        ExclusionMode::BlockAll,
+                                        ExclusionMode::BlockAll.label(),
+                                    );
+                                    ui.selectable_value(
+                                        &mut rule.mode,
+                                        ExclusionMode::AllowTitlebarSnap,
+                                        ExclusionMode::AllowTitlebarSnap.label(),
+                                    );
                                 });
                             }
                         });

@@ -1,11 +1,11 @@
-use crate::config::EdgeResizeConfig;
+use crate::config::{EdgeResizeConfig, ExclusionMode};
 use crate::hook::{pack_point, HookSharedState};
 use crate::monitor::{MonitorInfo, Rect};
 use crate::window_ops::{
-    can_resize_target_uipi, get_dwm_frame_rect, get_root_window_at, is_excluded_app,
+    can_resize_target_uipi, get_dwm_frame_rect, get_root_window_at, is_excluded_for_gestures,
     is_manageable_window, is_resizable_window, HorizontalEdge, ResizeEdges, VerticalEdge,
 };
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, Ordering};
 use windows::core::{w, PCWSTR};
@@ -780,7 +780,7 @@ impl EdgeResizeManager {
         daemon_hwnd: HWND,
         shared: &HookSharedState,
         monitors: &mut Vec<MonitorInfo>,
-        excluded: &HashSet<String>,
+        excluded: &HashMap<String, ExclusionMode>,
         overlay_hwnd: isize,
     ) {
         shared
@@ -826,7 +826,7 @@ impl EdgeResizeManager {
         cfg: &EdgeResizeConfig,
         shared: &HookSharedState,
         monitors: &mut Vec<MonitorInfo>,
-        excluded: &HashSet<String>,
+        excluded: &HashMap<String, ExclusionMode>,
         overlay_hwnd: isize,
     ) {
         if !cfg.enabled {
@@ -847,7 +847,7 @@ impl EdgeResizeManager {
         if !is_manageable_window(target, overlay_hwnd)
             || !is_resizable_window(target)
             || unsafe { IsZoomed(target).as_bool() }
-            || is_excluded_app(target, excluded)
+            || is_excluded_for_gestures(target, excluded)
             || !can_resize_target_uipi(target)
         {
             self.clear_tracked(shared);

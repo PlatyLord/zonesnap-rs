@@ -1,6 +1,7 @@
+use crate::config::ExclusionMode;
 use crate::hotkeys::is_mouse_vk;
-use crate::window_ops::{get_root_window_at, is_excluded_app, isize_to_hwnd};
-use std::collections::HashSet;
+use crate::window_ops::{get_root_window_at, is_excluded_for_gestures, isize_to_hwnd};
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicIsize, AtomicU8, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, OnceLock, RwLock};
@@ -98,11 +99,11 @@ pub struct HookSharedState {
     handle_rect_lt: AtomicI64,
     handle_rect_rb: AtomicI64,
     pub handle_visible: AtomicBool,
-    pub excluded_apps: RwLock<HashSet<String>>,
+    pub excluded_apps: RwLock<HashMap<String, ExclusionMode>>,
 }
 
 impl HookSharedState {
-    pub fn new(daemon_hwnd: isize, excluded: HashSet<String>) -> Self {
+    pub fn new(daemon_hwnd: isize, excluded: HashMap<String, ExclusionMode>) -> Self {
         Self {
             mode: AtomicU8::new(HookMode::Idle as u8),
             move_mod_vk: AtomicI32::new(VK_MENU.0 as i32),
@@ -202,7 +203,7 @@ impl HookSharedState {
         }
     }
 
-    pub fn set_excluded_apps(&self, apps: HashSet<String>) {
+    pub fn set_excluded_apps(&self, apps: HashMap<String, ExclusionMode>) {
         if let Ok(mut guard) = self.excluded_apps.write() {
             *guard = apps;
         }
@@ -304,7 +305,7 @@ fn is_point_excluded(state: &HookSharedState, x: i32, y: i32) -> bool {
         return false;
     };
     if let Ok(guard) = state.excluded_apps.read() {
-        is_excluded_app(hwnd, &guard)
+        is_excluded_for_gestures(hwnd, &guard)
     } else {
         false
     }

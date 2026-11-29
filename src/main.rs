@@ -33,11 +33,12 @@ use crate::tray::{
 };
 use crate::window_ops::{
     cancel_modal_move, clip_cursor_to_monitor, compute_resized_rect, detect_nearest_corner,
-    detect_resize_edges, get_root_window_at, get_window_rect, hwnd_to_isize, is_excluded_app,
-    is_manageable_window, is_maximizable_window, is_resizable_window, is_titlebar_hit,
-    is_valid_window, isize_to_hwnd, maximize_window_on_monitor, move_window_nosize,
-    query_min_track_size, replay_mouse_button_click, resize_window, restore_if_maximized,
-    restore_unsnapped_window, send_menu_mask_key, snap_window_flush, unclip_cursor, ResizeEdges,
+    detect_resize_edges, get_root_window_at, get_window_rect, hwnd_to_isize,
+    is_excluded_for_titlebar_snap, is_manageable_window, is_maximizable_window,
+    is_resizable_window, is_titlebar_hit, is_valid_window, isize_to_hwnd,
+    maximize_window_on_monitor, move_window_nosize, query_min_track_size,
+    replay_mouse_button_click, resize_window, restore_if_maximized, restore_unsnapped_window,
+    send_menu_mask_key, snap_window_flush, unclip_cursor, ResizeEdges,
 };
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -312,7 +313,7 @@ impl DaemonState {
     }
 
     fn apply_config(&mut self, cfg: Config) {
-        self.shared.set_excluded_apps(cfg.excluded_set());
+        self.shared.set_excluded_apps(cfg.excluded_map());
         self.shared.move_mod_vk.store(
             modifier_to_vk(&cfg.hotkeys.move_resize_modifier),
             Ordering::Release,
@@ -335,7 +336,7 @@ impl DaemonState {
     }
 
     fn refresh_edge_resize_config(&mut self) {
-        let excluded = self.config.excluded_set();
+        let excluded = self.config.excluded_map();
         let overlay_hwnd = self.shared.overlay_hwnd.load(Ordering::Acquire);
         self.edge_resize.apply_config(
             &self.config.edge_resize,
@@ -348,7 +349,7 @@ impl DaemonState {
     }
 
     fn refresh_edge_resize_target(&mut self) {
-        let excluded = self.config.excluded_set();
+        let excluded = self.config.excluded_map();
         let overlay_hwnd = self.shared.overlay_hwnd.load(Ordering::Acquire);
         self.edge_resize.refresh_foreground(
             &self.config.edge_resize,
@@ -890,7 +891,7 @@ fn should_start_shift_merge(
                     .shared
                     .excluded_apps
                     .read()
-                    .map(|g| is_excluded_app(target, &g))
+                    .map(|g| is_excluded_for_titlebar_snap(target, &g))
                     .unwrap_or(false);
                 if excluded {
                     return;
@@ -934,7 +935,7 @@ fn should_start_shift_merge(
                     .shared
                     .excluded_apps
                     .read()
-                    .map(|g| is_excluded_app(hwnd, &g))
+                    .map(|g| is_excluded_for_titlebar_snap(hwnd, &g))
                     .unwrap_or(false);
                 if excluded {
                     self.end_drag();
@@ -1635,7 +1636,7 @@ fn main() {
 
     let shared = Arc::new(HookSharedState::new(
         hwnd_to_isize(daemon_hwnd),
-        cfg.excluded_set(),
+        cfg.excluded_map(),
     ));
     shared.move_mod_vk.store(
         modifier_to_vk(&cfg.hotkeys.move_resize_modifier),
