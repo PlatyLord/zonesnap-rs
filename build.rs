@@ -142,6 +142,7 @@ fn build_ico(sizes: &[u32]) -> Vec<u8> {
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=CARGO_FEATURE_ENTERPRISE");
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR not set"));
@@ -150,10 +151,17 @@ fn main() {
         let mut f = File::create(&ico_path).expect("failed to create zonesnap.ico");
         f.write_all(&ico_bytes).expect("failed to write zonesnap.ico");
 
+        let is_enterprise = env::var_os("CARGO_FEATURE_ENTERPRISE").is_some();
+        let file_desc = if is_enterprise {
+            "ZoneSnap \u{2014} Enterprise Windows Window Manager"
+        } else {
+            "ZoneSnap \u{2014} Portable Windows Window Manager"
+        };
+
         let mut res = winresource::WindowsResource::new();
         res.set_icon(ico_path.to_str().expect("valid ico path"));
         res.set("ProductName", "ZoneSnap");
-        res.set("FileDescription", "ZoneSnap \u{2014} Portable Windows Window Manager");
+        res.set("FileDescription", file_desc);
         res.compile().expect("failed to compile Windows resources");
     }
 }

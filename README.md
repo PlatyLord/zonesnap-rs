@@ -7,7 +7,7 @@
 
   <p>
     <a href="https://github.com/PlatyLord/zonesnap-rs/releases">
-      <img src="https://img.shields.io/badge/release-v1.6.0-38bdf8?style=flat-square" alt="Release v1.6.0" />
+      <img src="https://img.shields.io/badge/release-v1.7.0-38bdf8?style=flat-square" alt="Release v1.7.0" />
     </a>
     <a href="LICENSE">
       <img src="https://img.shields.io/badge/license-GPL--3.0-a6e3a1?style=flat-square" alt="License GPL-3.0" />
@@ -291,11 +291,53 @@ Supported hotkey `key` values: `A`–`Z`, `0`–`9`, `F1`–`F12`, `Space`, `Tab
 Requires the Rust toolchain (`x86_64-pc-windows-msvc`) and Visual Studio C++ Build Tools:
 
 ```powershell
-cargo test
-cargo build --release
+cargo test --locked
+cargo build --release --locked
 ```
 
-The standalone GUI executable is written to `target\release\zonesnap.exe` (statically linking the MSVC CRT via `.cargo/config.toml`). Pushing a version tag (e.g. `v1.6.0`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) to run `cargo test`, build `zonesnap.exe`, extract release notes from [CHANGELOG.md](CHANGELOG.md), and publish a GitHub Release automatically.
+The standalone GUI executable is written to `target\release\zonesnap.exe` (statically linking the MSVC CRT via `.cargo/config.toml`). Pushing a version tag (e.g. `v1.7.0`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) to run `cargo test --locked`, build the **Home** `zonesnap.exe`, extract release notes from [CHANGELOG.md](CHANGELOG.md), and publish a GitHub Release automatically.
+
+</details>
+
+<details>
+<summary><strong>Enterprise &amp; Business Deployment (Hardened Build)</strong></summary>
+
+For corporate environments where `zonesnap.exe` is reviewed by InfoSec, signed with an internal code-signing certificate, and deployed to standard-user workstations, build the dedicated **Enterprise** profile using `--features enterprise`.
+
+#### How to Build for Enterprise
+
+Requires the Rust toolchain (`x86_64-pc-windows-msvc`) and Visual Studio C++ Build Tools:
+
+```powershell
+# 1. Verify tests against the locked dependency graph
+cargo test --locked --features enterprise
+
+# 2. Build the hardened Enterprise release binary
+cargo build --release --locked --features enterprise
+```
+
+The compiled standalone executable is written to `target\release\zonesnap.exe` (shown as `v1.7.0 (Enterprise)` in **About & Credits** and `ZoneSnap — Enterprise Windows Window Manager` in PE FileDescription metadata). Sign this binary internally with your organization's certificate and deploy it to a read-only, Admin-protected directory such as `C:\Program Files\ZoneSnap\zonesnap.exe`.
+
+> **Note:** Pre-built GitHub Releases publish the **Home** build only. Organizations should build the Enterprise binary directly from a pinned commit using `--locked` so every dependency matches the audited `Cargo.lock`.
+
+#### Why Use the Enterprise Build Instead of the Home Build at Work?
+
+Both builds share the exact same window-snapping engine, zero external DLLs, ~1–3 MB idle RAM, and zero network/telemetry footprint, while the Enterprise build removes privilege-escalation and EDR-friction surfaces that businesses typically disallow:
+
+| Capability / Security Property | Home Build (Default) | Enterprise Build (`--features enterprise`) |
+| --- | --- | --- |
+| **Performance, idle RAM (~1–3 MB), snapping & Visual Editor** | Full | Identical (zero overhead) |
+| **Network, telemetry, auto-updater, Registry writes** | None | None |
+| **Administrator (Task Scheduler) Startup & UAC `runas` helper** | Included (opt-in) | **Compiled out completely** |
+| **`schtasks.exe` subprocess & `--startup-admin-*` CLI flags** | Included (hardened) | **Compiled out completely** |
+| **Standard (Startup Folder) `shell:startup` shortcut** | Included (opt-in) | Included (opt-in, standard-user only) |
+| **Read-only `Program Files` install (`%APPDATA%\ZoneSnap\zones.json` fallback)** | Strictly beside `.exe` | **Automatic fallback when `.exe` folder is read-only** |
+| **Signed-binary / EDR risk profile** | May trigger EDR alerts if Admin Startup is used | Minimal — no elevation or scheduled-task code in binary |
+
+Key benefits for business approval & InfoSec review:
+- **No elevated persistence or signed-binary abuse surface:** Completely removes Task Scheduler registration, `ShellExecuteExW("runas")`, `schtasks.exe` execution, and `--startup-admin-*` flags from the compiled binary—preventing elevated scheduled tasks from ever pointing at user-writable paths and eliminating common EDR persistence alerts.
+- **Safe read-only deployment:** IT/MDM can install the signed binary into `C:\Program Files\ZoneSnap\` (read-only for standard users) so non-admin processes cannot tamper with the executable, while each user's `zones.json` automatically saves to `%APPDATA%\ZoneSnap\zones.json` (and still works portably beside `zonesnap.exe` if run from a writable folder).
+- **Transparent Win32 APIs for SOC/EDR allowlisting:** ZoneSnap has zero networking/socket code, is **not** a keylogger (`WH_KEYBOARD_LL` passes all normal typing straight through when idle and never logs, buffers, or translates keystrokes), and uses `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` strictly for app exclusion rules and UIPI elevation checks.
 
 </details>
 

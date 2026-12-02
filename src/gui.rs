@@ -66,7 +66,8 @@ fn paint_color_swatch(ui: &mut egui::Ui, fill: Color32, border: Color32) {
 fn open_config_folder() -> Result<(), String> {
     use std::os::windows::process::CommandExt;
     let path = config_path().map_err(|e| format!("Could not resolve config path: {e}"))?;
-    let mut cmd = std::process::Command::new("explorer.exe");
+    let explorer = startup::windows_exe_path("explorer.exe")?;
+    let mut cmd = std::process::Command::new(explorer);
     if path.exists() {
         cmd.raw_arg(format!("/select,\"{}\"", path.display()));
     } else if let Some(parent) = path.parent() {
@@ -2636,14 +2637,16 @@ impl SettingsApp {
                                 .rounding(12.0)
                                 .inner_margin(egui::Margin::symmetric(12.0, 3.0))
                                 .show(ui, |ui| {
+                                    let version_label = if cfg!(feature = "enterprise") {
+                                        format!("v{} (Enterprise)", env!("CARGO_PKG_VERSION"))
+                                    } else {
+                                        format!("v{}", env!("CARGO_PKG_VERSION"))
+                                    };
                                     ui.label(
-                                        egui::RichText::new(format!(
-                                            "v{}",
-                                            env!("CARGO_PKG_VERSION")
-                                        ))
-                                        .small()
-                                        .strong()
-                                        .color(palette.accent),
+                                        egui::RichText::new(version_label)
+                                            .small()
+                                            .strong()
+                                            .color(palette.accent),
                                     );
                                 });
 
@@ -2710,12 +2713,15 @@ impl SettingsApp {
                                 ui.add_space(4.0);
                                 ui.label(egui::RichText::new(&path_str).monospace().small());
                                 ui.add_space(2.0);
+                                let portability_desc = if cfg!(feature = "enterprise") {
+                                    "Enterprise build: zero external DLL dependencies, zero Windows Registry writes, elevated Task Scheduler startup compiled out, and automatic %APPDATA% fallback for read-only installs."
+                                } else {
+                                    "Zero installer, zero external DLL dependencies, and zero Windows Registry writes (Windows startup integration is strictly opt-in)."
+                                };
                                 ui.label(
-                                    egui::RichText::new(
-                                        "Zero installer, zero external DLL dependencies, and zero Windows Registry writes (Windows startup integration is strictly opt-in).",
-                                    )
-                                    .small()
-                                    .color(palette.muted_text),
+                                    egui::RichText::new(portability_desc)
+                                        .small()
+                                        .color(palette.muted_text),
                                 );
                                 ui.add_space(4.0);
                                 ui.hyperlink_to("github.com/PlatyLord/zonesnap-rs", REPO_URL);
@@ -2940,11 +2946,18 @@ impl SettingsApp {
                     let current_mode = self.startup_status.mode;
                     let mut requested_mode: Option<StartupMode> = None;
                     ui.horizontal_wrapped(|ui| {
-                        for (mode, label) in [
+                        #[cfg(not(feature = "enterprise"))]
+                        let modes = [
                             (StartupMode::Off, "Off"),
                             (StartupMode::Standard, "Standard (Startup Folder)"),
                             (StartupMode::Administrator, "Administrator (Task Scheduler)"),
-                        ] {
+                        ];
+                        #[cfg(feature = "enterprise")]
+                        let modes = [
+                            (StartupMode::Off, "Off"),
+                            (StartupMode::Standard, "Standard (Startup Folder)"),
+                        ];
+                        for (mode, label) in modes {
                             if ui.selectable_label(current_mode == mode, label).clicked()
                                 && current_mode != mode
                             {
@@ -3068,6 +3081,7 @@ impl SettingsApp {
                                     }
                                 }
                             }
+                            #[cfg(not(feature = "enterprise"))]
                             StartupMode::Administrator => {
                                 ui.label(
                                     egui::RichText::new(
@@ -3080,13 +3094,12 @@ impl SettingsApp {
                             StartupMode::Off => {}
                         }
                     } else {
-                        ui.label(
-                            egui::RichText::new(
-                                "Off by default. Standard adds a shortcut to shell:startup; Administrator uses Windows Task Scheduler so ZoneSnap can also manage elevated (Admin) windows.",
-                            )
-                            .small()
-                            .weak(),
-                        );
+                        let off_hint = if cfg!(feature = "enterprise") {
+                            "Off by default. Standard adds a shortcut to shell:startup (elevated Task Scheduler startup is disabled in Enterprise builds)."
+                        } else {
+                            "Off by default. Standard adds a shortcut to shell:startup; Administrator uses Windows Task Scheduler so ZoneSnap can also manage elevated (Admin) windows."
+                        };
+                        ui.label(egui::RichText::new(off_hint).small().weak());
                     }
 
                     if let Some((msg, is_err)) = &self.startup_feedback {

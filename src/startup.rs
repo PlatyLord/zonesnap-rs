@@ -1,11 +1,22 @@
 use std::ffi::c_void;
+#[cfg(not(feature = "enterprise"))]
+use std::io::Write;
+#[cfg(not(feature = "enterprise"))]
+use std::os::windows::fs::OpenOptionsExt;
+#[cfg(not(feature = "enterprise"))]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use windows::core::{w, Interface, PCWSTR};
-use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, ERROR_CANCELLED, HANDLE, HWND, MAX_PATH, WAIT_OBJECT_0,
-};
+#[cfg(not(feature = "enterprise"))]
+use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(not(feature = "enterprise"))]
+use std::time::{SystemTime, UNIX_EPOCH};
+#[cfg(not(feature = "enterprise"))]
+use windows::core::w;
+use windows::core::{Interface, GUID, PCWSTR};
+#[cfg(not(feature = "enterprise"))]
+use windows::Win32::Foundation::{GetLastError, ERROR_CANCELLED, HWND, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, MAX_PATH};
 use windows::Win32::Security::{
     GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY,
 };
@@ -14,26 +25,43 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile,
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, STGM_READ,
 };
-use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetExitCodeProcess, OpenProcessToken, WaitForSingleObject,
+#[cfg(not(feature = "enterprise"))]
+use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+#[cfg(feature = "enterprise")]
+use windows::Win32::UI::Shell::FOLDERID_RoamingAppData;
+#[cfg(not(feature = "enterprise"))]
+use windows::Win32::UI::Shell::{
+    FOLDERID_System, ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
 };
 use windows::Win32::UI::Shell::{
-    FOLDERID_Startup, IShellLinkW, SHGetKnownFolderPath, ShellExecuteExW, ShellLink,
-    KNOWN_FOLDER_FLAG, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    FOLDERID_Startup, FOLDERID_Windows, IShellLinkW, SHGetKnownFolderPath, ShellLink,
+    KNOWN_FOLDER_FLAG,
 };
+#[cfg(not(feature = "enterprise"))]
 use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
 pub const SHORTCUT_FILENAME: &str = "ZoneSnap.lnk";
+
+#[cfg(not(feature = "enterprise"))]
 pub const ADMIN_TASK_NAME: &str = "ZoneSnap";
+#[cfg(not(feature = "enterprise"))]
 pub const ARG_ADMIN_ENABLE: &str = "--startup-admin-enable";
+#[cfg(not(feature = "enterprise"))]
 pub const ARG_ADMIN_DISABLE: &str = "--startup-admin-disable";
 
+#[cfg(not(feature = "enterprise"))]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+#[cfg(not(feature = "enterprise"))]
+const FILE_SHARE_READ: u32 = 0x0000_0001;
+#[cfg(not(feature = "enterprise"))]
+static TEMP_XML_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StartupMode {
     Off,
     Standard,
+    #[cfg(not(feature = "enterprise"))]
     Administrator,
 }
 
@@ -70,6 +98,63 @@ pub fn paths_match(a: &Path, b: &Path) -> bool {
     !na.is_empty() && na == nb
 }
 
+fn known_folder_path(rfid: &GUID) -> Option<PathBuf> {
+    unsafe {
+        let raw = SHGetKnownFolderPath(rfid, KNOWN_FOLDER_FLAG(0), HANDLE::default()).ok()?;
+        if raw.0.is_null() {
+            return None;
+        }
+        let mut len = 0usize;
+        while *raw.0.add(len) != 0 {
+            len += 1;
+        }
+        let slice = std::slice::from_raw_parts(raw.0, len);
+        let path_str = String::from_utf16_lossy(slice);
+        CoTaskMemFree(Some(raw.0 as *const c_void));
+        if path_str.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(path_str))
+        }
+    }
+}
+
+pub fn windows_dir() -> Option<PathBuf> {
+    known_folder_path(&FOLDERID_Windows)
+        .or_else(|| std::env::var_os("SystemRoot").map(PathBuf::from))
+        .or_else(|| std::env::var_os("WINDIR").map(PathBuf::from))
+}
+
+/// Resolve an executable strictly inside `%SystemRoot%` (e.g. `explorer.exe`)
+/// to prevent binary planting from the application or working directory.
+pub fn windows_exe_path(exe_name: &str) -> Result<PathBuf, String> {
+    let dir = windows_dir()
+        .ok_or_else(|| format!("Could not resolve Windows directory for {exe_name}."))?;
+    Ok(dir.join(exe_name))
+}
+
+#[cfg(feature = "enterprise")]
+pub fn roaming_appdata_dir() -> Option<PathBuf> {
+    known_folder_path(&FOLDERID_RoamingAppData)
+        .or_else(|| std::env::var_os("APPDATA").map(PathBuf::from))
+}
+
+#[cfg(not(feature = "enterprise"))]
+pub fn system32_dir() -> Option<PathBuf> {
+    known_folder_path(&FOLDERID_System)
+        .or_else(|| windows_dir().map(|d| d.join("System32")))
+}
+
+/// Resolve a system executable strictly inside `%SystemRoot%\System32` (e.g. `schtasks.exe`)
+/// to prevent binary planting from the application or working directory.
+#[cfg(not(feature = "enterprise"))]
+pub fn system_exe_path(exe_name: &str) -> Result<PathBuf, String> {
+    let dir = system32_dir()
+        .ok_or_else(|| format!("Could not resolve System32 directory for {exe_name}."))?;
+    Ok(dir.join(exe_name))
+}
+
+#[cfg(not(feature = "enterprise"))]
 pub fn xml_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
@@ -85,6 +170,7 @@ pub fn xml_escape(s: &str) -> String {
     out
 }
 
+#[cfg(not(feature = "enterprise"))]
 pub fn xml_unescape(s: &str) -> String {
     s.replace("&quot;", "\"")
         .replace("&apos;", "'")
@@ -93,6 +179,30 @@ pub fn xml_unescape(s: &str) -> String {
         .replace("&amp;", "&")
 }
 
+#[cfg(not(feature = "enterprise"))]
+pub fn is_valid_windows_user_id(s: &str) -> bool {
+    let trimmed = s.trim();
+    if trimmed.is_empty() || trimmed.len() > 256 {
+        return false;
+    }
+    if trimmed.chars().any(|c| {
+        c.is_control()
+            || matches!(
+                c,
+                '<' | '>' | '&' | '"' | '\'' | '/' | ':' | '*' | '?' | '|' | ';'
+            )
+    }) {
+        return false;
+    }
+    let parts: Vec<&str> = trimmed.split('\\').collect();
+    match parts.as_slice() {
+        [user] => !user.is_empty(),
+        [domain, user] => !domain.is_empty() && !user.is_empty(),
+        _ => false,
+    }
+}
+
+#[cfg(not(feature = "enterprise"))]
 pub fn quote_windows_arg(s: &str) -> String {
     if !s.is_empty() && !s.chars().any(|c| c.is_whitespace() || c == '"') {
         return s.to_string();
@@ -125,6 +235,7 @@ pub fn quote_windows_arg(s: &str) -> String {
 }
 
 /// Build Task Scheduler 1.2 XML for an interactive elevated logon task.
+#[cfg(not(feature = "enterprise"))]
 pub fn build_admin_task_xml(exe_path: &Path, user_id: &str) -> String {
     let exe_str = exe_path.to_string_lossy();
     let work_dir = exe_path
@@ -185,6 +296,7 @@ pub fn build_admin_task_xml(exe_path: &Path, user_id: &str) -> String {
     )
 }
 
+#[cfg(not(feature = "enterprise"))]
 pub fn decode_schtasks_output(bytes: &[u8]) -> String {
     if bytes.starts_with(&[0xFF, 0xFE]) {
         let units: Vec<u16> = bytes[2..]
@@ -203,6 +315,7 @@ pub fn decode_schtasks_output(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+#[cfg(not(feature = "enterprise"))]
 pub fn parse_task_xml_command(xml: &str) -> Option<PathBuf> {
     let start_tag = "<Command>";
     let end_tag = "</Command>";
@@ -218,6 +331,7 @@ pub fn parse_task_xml_command(xml: &str) -> Option<PathBuf> {
     }
 }
 
+#[cfg(not(feature = "enterprise"))]
 pub fn current_user_id() -> String {
     let user = std::env::var("USERNAME").unwrap_or_default();
     let domain = std::env::var("USERDOMAIN").unwrap_or_default();
@@ -250,22 +364,7 @@ pub fn is_running_as_admin() -> bool {
 }
 
 pub fn startup_folder_path() -> Option<PathBuf> {
-    unsafe {
-        let raw = SHGetKnownFolderPath(&FOLDERID_Startup, KNOWN_FOLDER_FLAG(0), HANDLE::default())
-            .ok()?;
-        let mut len = 0usize;
-        while *raw.0.add(len) != 0 {
-            len += 1;
-        }
-        let slice = std::slice::from_raw_parts(raw.0, len);
-        let path_str = String::from_utf16_lossy(slice);
-        CoTaskMemFree(Some(raw.0 as *const c_void));
-        if path_str.is_empty() {
-            None
-        } else {
-            Some(PathBuf::from(path_str))
-        }
-    }
+    known_folder_path(&FOLDERID_Startup)
 }
 
 fn shortcut_file_path() -> Option<PathBuf> {
@@ -389,15 +488,18 @@ pub fn remove_standard_shortcut() -> Result<(), String> {
 pub fn open_startup_folder() -> Result<(), String> {
     let dir = startup_folder_path()
         .ok_or_else(|| "Could not locate Windows Startup folder (shell:startup).".to_string())?;
-    Command::new("explorer.exe")
+    let explorer = windows_exe_path("explorer.exe")?;
+    Command::new(explorer)
         .arg(&dir)
         .spawn()
         .map_err(|e| format!("Failed to open Explorer: {e}"))?;
     Ok(())
 }
 
+#[cfg(not(feature = "enterprise"))]
 pub fn query_admin_task_target() -> Option<PathBuf> {
-    let out = Command::new("schtasks.exe")
+    let schtasks = system_exe_path("schtasks.exe").ok()?;
+    let out = Command::new(schtasks)
         .args(["/Query", "/TN", ADMIN_TASK_NAME, "/XML"])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
@@ -409,24 +511,75 @@ pub fn query_admin_task_target() -> Option<PathBuf> {
     parse_task_xml_command(&text)
 }
 
+#[cfg(not(feature = "enterprise"))]
+fn create_secure_temp_xml(bytes: &[u8]) -> Result<(PathBuf, std::fs::File), String> {
+    let base_dir = windows_dir()
+        .map(|d| d.join("Temp"))
+        .filter(|d| d.is_dir())
+        .unwrap_or_else(std::env::temp_dir);
+
+    let pid = std::process::id();
+    for _ in 0..16 {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = TEMP_XML_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = base_dir.join(format!("zonesnap_task_{pid}_{nanos:x}_{seq}.xml"));
+
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(mut f) => {
+                if let Err(e) = f.write_all(bytes).and_then(|()| f.sync_all()) {
+                    drop(f);
+                    let _ = std::fs::remove_file(&candidate);
+                    return Err(format!("Failed to write temporary task XML: {e}"));
+                }
+                drop(f);
+                // Hold a read-only FILE_SHARE_READ handle while schtasks.exe imports the XML so
+                // no other process can modify or replace the file between write and execution.
+                let read_lock = std::fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(FILE_SHARE_READ)
+                    .open(&candidate)
+                    .map_err(|e| {
+                        let _ = std::fs::remove_file(&candidate);
+                        format!("Failed to lock temporary task XML: {e}")
+                    })?;
+                return Ok((candidate, read_lock));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(format!("Failed to create temporary task XML: {e}")),
+        }
+    }
+    Err("Could not allocate a unique temporary task XML path.".to_string())
+}
+
+#[cfg(not(feature = "enterprise"))]
 pub fn install_admin_task_direct(exe_path: &Path, user_id: &str) -> Result<(), String> {
+    if !is_valid_windows_user_id(user_id) {
+        return Err("Invalid Windows user identifier for scheduled task.".to_string());
+    }
+    let schtasks = system_exe_path("schtasks.exe")?;
     let xml = build_admin_task_xml(exe_path, user_id);
-    let temp_xml = std::env::temp_dir().join(format!("zonesnap_task_{}.xml", std::process::id()));
 
     let mut bytes = Vec::with_capacity(2 + xml.len() * 2);
     bytes.extend_from_slice(&[0xFF, 0xFE]);
     for unit in xml.encode_utf16() {
         bytes.extend_from_slice(&unit.to_le_bytes());
     }
-    std::fs::write(&temp_xml, &bytes)
-        .map_err(|e| format!("Failed to write temporary task XML: {e}"))?;
+    let (temp_xml, read_lock) = create_secure_temp_xml(&bytes)?;
 
     let temp_str = temp_xml.to_string_lossy().into_owned();
-    let result = Command::new("schtasks.exe")
+    let result = Command::new(schtasks)
         .args(["/Create", "/TN", ADMIN_TASK_NAME, "/XML", &temp_str, "/F"])
         .creation_flags(CREATE_NO_WINDOW)
         .output();
 
+    drop(read_lock);
     let _ = std::fs::remove_file(&temp_xml);
 
     let out = result.map_err(|e| format!("Failed to launch schtasks.exe: {e}"))?;
@@ -448,8 +601,10 @@ pub fn install_admin_task_direct(exe_path: &Path, user_id: &str) -> Result<(), S
     }
 }
 
+#[cfg(not(feature = "enterprise"))]
 pub fn remove_admin_task_direct() -> Result<(), String> {
-    let out = Command::new("schtasks.exe")
+    let schtasks = system_exe_path("schtasks.exe")?;
+    let out = Command::new(schtasks)
         .args(["/Delete", "/TN", ADMIN_TASK_NAME, "/F"])
         .creation_flags(CREATE_NO_WINDOW)
         .output()
@@ -473,6 +628,7 @@ pub fn remove_admin_task_direct() -> Result<(), String> {
     }
 }
 
+#[cfg(not(feature = "enterprise"))]
 fn run_elevated_self(args: &[String]) -> Result<(), String> {
     let exe = std::env::current_exe()
         .map_err(|e| format!("Could not determine current executable path: {e}"))?;
@@ -531,19 +687,18 @@ fn run_elevated_self(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(feature = "enterprise"))]
 fn install_admin_task(exe_path: &Path) -> Result<(), String> {
     let user_id = current_user_id();
     if is_running_as_admin() {
         install_admin_task_direct(exe_path, &user_id)
     } else {
-        run_elevated_self(&[
-            ARG_ADMIN_ENABLE.to_string(),
-            exe_path.to_string_lossy().into_owned(),
-            user_id,
-        ])
+        // Never pass exe_path across the elevation boundary; the elevated child resolves its own current_exe().
+        run_elevated_self(&[ARG_ADMIN_ENABLE.to_string(), user_id])
     }
 }
 
+#[cfg(not(feature = "enterprise"))]
 fn remove_admin_task() -> Result<(), String> {
     if query_admin_task_target().is_none() {
         return Ok(());
@@ -560,12 +715,23 @@ pub fn query_startup_status() -> StartupStatus {
     let startup_folder = startup_folder_path();
     let running_as_admin = is_running_as_admin();
 
+    #[cfg(not(feature = "enterprise"))]
     let admin_target = query_admin_task_target();
     let lnk_target = shortcut_file_path().and_then(|p| read_shortcut_target(&p));
 
+    #[cfg(not(feature = "enterprise"))]
     let (mode, registered_path) = if let Some(target) = admin_target {
         (StartupMode::Administrator, Some(target))
     } else if let Some(target) = lnk_target {
+        (StartupMode::Standard, Some(target))
+    } else if shortcut_file_path().is_some_and(|p| p.exists()) {
+        (StartupMode::Standard, None)
+    } else {
+        (StartupMode::Off, None)
+    };
+
+    #[cfg(feature = "enterprise")]
+    let (mode, registered_path) = if let Some(target) = lnk_target {
         (StartupMode::Standard, Some(target))
     } else if shortcut_file_path().is_some_and(|p| p.exists()) {
         (StartupMode::Standard, None)
@@ -594,15 +760,18 @@ pub fn apply_startup_mode(target: StartupMode) -> Result<(StartupStatus, String)
 
     let message = match target {
         StartupMode::Off => {
+            #[cfg(not(feature = "enterprise"))]
             remove_admin_task()?;
             remove_standard_shortcut()?;
             "Start with Windows disabled (all startup entries removed).".to_string()
         }
         StartupMode::Standard => {
+            #[cfg(not(feature = "enterprise"))]
             remove_admin_task()?;
             create_standard_shortcut(&current_exe)?;
             "Enabled Standard startup via shell:startup shortcut.".to_string()
         }
+        #[cfg(not(feature = "enterprise"))]
         StartupMode::Administrator => {
             install_admin_task(&current_exe)?;
             remove_standard_shortcut()?;
@@ -627,6 +796,37 @@ mod tests {
     }
 
     #[test]
+    fn windows_exe_path_resolves_absolute_system_path() {
+        let explorer = windows_exe_path("explorer.exe").expect("windows_exe_path");
+        assert!(explorer.is_absolute());
+        assert_eq!(
+            explorer.file_name().and_then(|n| n.to_str()),
+            Some("explorer.exe")
+        );
+    }
+
+    #[cfg(not(feature = "enterprise"))]
+    #[test]
+    fn system_exe_path_and_user_id_validation() {
+        let schtasks = system_exe_path("schtasks.exe").expect("system_exe_path");
+        assert!(schtasks.is_absolute());
+        assert_eq!(
+            schtasks.file_name().and_then(|n| n.to_str()),
+            Some("schtasks.exe")
+        );
+
+        assert!(is_valid_windows_user_id("Tom"));
+        assert!(is_valid_windows_user_id(r"CORP\Alice"));
+        assert!(is_valid_windows_user_id("alice@corp.example"));
+        assert!(!is_valid_windows_user_id(""));
+        assert!(!is_valid_windows_user_id(r"C:\Evil\payload.exe"));
+        assert!(!is_valid_windows_user_id(r"A\B\C"));
+        assert!(!is_valid_windows_user_id("user<tag>"));
+        assert!(!is_valid_windows_user_id("user\nnewline"));
+    }
+
+    #[cfg(not(feature = "enterprise"))]
+    #[test]
     fn xml_escape_and_unescape_round_trip() {
         let raw = r#"C:\Apps\Tom & Jerry's "ZoneSnap"\zonesnap.exe"#;
         let escaped = xml_escape(raw);
@@ -634,6 +834,7 @@ mod tests {
         assert_eq!(xml_unescape(&escaped), raw);
     }
 
+    #[cfg(not(feature = "enterprise"))]
     #[test]
     fn admin_task_xml_disables_battery_and_time_limits() {
         let exe = Path::new(r#"C:\Apps\Tom & Bob\zonesnap.exe"#);
@@ -648,6 +849,7 @@ mod tests {
         assert_eq!(parse_task_xml_command(&xml).as_deref(), Some(exe));
     }
 
+    #[cfg(not(feature = "enterprise"))]
     #[test]
     fn decode_schtasks_output_handles_utf16le_bom_and_utf8() {
         let xml = r#"<Task><Actions><Exec><Command>"C:\My Tools\zonesnap.exe"</Command></Exec></Actions></Task>"#;

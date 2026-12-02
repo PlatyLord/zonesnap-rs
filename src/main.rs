@@ -1754,18 +1754,26 @@ fn main() {
     }
 
     let args: Vec<String> = std::env::args().collect();
+    #[cfg(not(feature = "enterprise"))]
     if args.get(1).map(String::as_str) == Some(startup::ARG_ADMIN_ENABLE) {
-        let code = match (args.get(2), args.get(3)) {
-            (Some(exe), Some(user_id)) => {
-                match startup::install_admin_task_direct(std::path::Path::new(exe), user_id) {
+        let code = match std::env::current_exe() {
+            Ok(exe) => {
+                let user_id = args
+                    .get(2)
+                    .map(String::as_str)
+                    .filter(|u| startup::is_valid_windows_user_id(u))
+                    .map(str::to_string)
+                    .unwrap_or_else(startup::current_user_id);
+                match startup::install_admin_task_direct(&exe, &user_id) {
                     Ok(()) => 0,
                     Err(_) => 1,
                 }
             }
-            _ => 1,
+            Err(_) => 1,
         };
         std::process::exit(code);
     }
+    #[cfg(not(feature = "enterprise"))]
     if args.get(1).map(String::as_str) == Some(startup::ARG_ADMIN_DISABLE) {
         let code = match startup::remove_admin_task_direct() {
             Ok(()) => 0,

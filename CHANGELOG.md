@@ -2,6 +2,25 @@
 
 All notable changes to ZoneSnap are documented in this file.
 
+## [v1.7.0] - 2026-12-01
+
+**Goal:** Harden Windows startup and process-launch security across all builds and introduce an opt-in hardened **Enterprise** build profile (`--features enterprise`) tailored for corporate code-signing and read-only deployment—with zero impact on runtime performance, idle RAM (~1–3 MB), or the single-folder portable Home experience.
+
+### Added
+- **Hardened Enterprise Build Profile (`--features enterprise`):** Compile a dedicated business-ready binary via `cargo build --release --locked --features enterprise` that completely compiles out Administrator Task Scheduler startup, UAC elevation (`ShellExecuteExW("runas")`), `schtasks.exe` spawning, and `--startup-admin-*` CLI flags, labels itself `v1.7.0 (Enterprise)` in **About & Credits** (and PE file metadata), and keeps **Standard (Startup Folder)** available for standard users.
+- **Read-Only Install Support (Enterprise Only):** When built with `--features enterprise`, ZoneSnap checks once at startup whether the executable directory is writable; if deployed read-only (e.g. `C:\Program Files\ZoneSnap\`), it automatically stores `zones.json` in `%APPDATA%\ZoneSnap\zones.json` while keeping portable side-by-side `zones.json` behavior in writable folders. The default **Home** build continues to keep `zones.json` strictly beside `zonesnap.exe`.
+
+### Security
+- **Eliminated Arbitrary Task-Path CLI Argument (`--startup-admin-enable`):** The elevated Task Scheduler helper in Home builds now always resolves its own path via `std::env::current_exe()` instead of accepting an executable path from CLI arguments, and strictly validates the target Windows user identifier.
+- **Prevented System Binary Planting:** Resolved `schtasks.exe` strictly from `%SystemRoot%\System32` (`FOLDERID_System`) and `explorer.exe` strictly from `%SystemRoot%` (`FOLDERID_Windows`) instead of relying on bare executable names that search the portable application directory first.
+- **Hardened Task Scheduler Temp XML Creation:** Admin Task XML imports in Home builds now create unique, non-predictable filenames inside `%SystemRoot%\Temp` using `CREATE_NEW` (`create_new(true)`) and hold a read-only `FILE_SHARE_READ` lock while `schtasks.exe` imports the task, eliminating predictable `%TEMP%` race and symlink-overwrite risks.
+- **Hardened Release Workflow:** Updated [`.github/workflows/release.yml`](.github/workflows/release.yml) to enforce `--locked` builds/tests against `Cargo.lock` and pass `GITHUB_REF_NAME` / `GITHUB_REPOSITORY` via environment variables rather than inline PowerShell interpolation (continues publishing the Home release binary only).
+
+### Documentation
+- Added a collapsible **Enterprise & Business Deployment (Hardened Build)** guide in [README.md](README.md) covering how to compile, verify, and deploy the Enterprise build alongside the security benefits over the Home build for corporate environments.
+
+---
+
 ## [v1.6.0] - 2026-11-29
 
 **Goal:** Polish the first-time and daily user experience across onboarding, tray controls, HiDPI overlay rendering, Dynamic Grid responsiveness, Visual Zone Editor ergonomics, and safety guards—while keeping idle RAM around ~1–3 MB and zero external dependencies.
