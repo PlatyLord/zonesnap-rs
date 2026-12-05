@@ -7,7 +7,7 @@
 
   <p>
     <a href="https://github.com/PlatyLord/zonesnap-rs/releases">
-      <img src="https://img.shields.io/badge/release-v1.7.0-38bdf8?style=flat-square" alt="Release v1.7.0" />
+      <img src="https://img.shields.io/badge/release-v1.7.1-38bdf8?style=flat-square" alt="Release v1.7.1" />
     </a>
     <a href="LICENSE">
       <img src="https://img.shields.io/badge/license-GPL--3.0-a6e3a1?style=flat-square" alt="License GPL-3.0" />
@@ -295,7 +295,7 @@ cargo test --locked
 cargo build --release --locked
 ```
 
-The standalone GUI executable is written to `target\release\zonesnap.exe` (statically linking the MSVC CRT via `.cargo/config.toml`). Pushing a version tag (e.g. `v1.7.0`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) to run `cargo test --locked`, build `zonesnap.exe`, extract release notes from [CHANGELOG.md](CHANGELOG.md), and publish a GitHub Release automatically.
+The standalone GUI executable is written to `target\release\zonesnap.exe` (statically linking the MSVC CRT via `.cargo/config.toml`). Pushing a version tag (e.g. `v1.7.1`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) to run `cargo test --locked`, build `zonesnap.exe`, extract release notes from [CHANGELOG.md](CHANGELOG.md), and publish a GitHub Release automatically.
 
 </details>
 
@@ -316,7 +316,7 @@ cargo test --locked --features enterprise --bin zonesnap-enterprise
 cargo build --release --locked --features enterprise --bin zonesnap-enterprise
 ```
 
-The compiled standalone executable is written to `target\release\zonesnap-enterprise.exe` (shown as `v1.7.0 (Enterprise)` in **About & Credits** and `ZoneSnap — Enterprise Windows Window Manager` in PE FileDescription metadata). Sign this binary internally with your organization's certificate and deploy it to a read-only, Admin-protected directory such as `C:\Program Files\ZoneSnap\zonesnap-enterprise.exe`.
+The compiled standalone executable is written to `target\release\zonesnap-enterprise.exe` (shown as `v1.7.1 (Enterprise)` in **About & Credits** and `ZoneSnap — Enterprise Windows Window Manager` in PE FileDescription metadata). Sign this binary internally with your organization's certificate and deploy it to a read-only, Admin-protected directory such as `C:\Program Files\ZoneSnap\zonesnap-enterprise.exe`.
 
 > **Note:** Pre-built GitHub Releases publish the standard `zonesnap.exe` build only. Organizations should build `zonesnap-enterprise.exe` directly from a pinned commit using `--locked` so every dependency matches the audited `Cargo.lock`.
 

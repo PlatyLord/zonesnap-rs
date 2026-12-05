@@ -2,6 +2,16 @@
 
 All notable changes to ZoneSnap are documented in this file.
 
+## [v1.7.1] - 2026-12-05
+
+**Goal:** Keep custom monitor layouts persistent across Windows display renumbering (`DISPLAY1` → `DISPLAY16`, RDP, sleep/wake, or dock reconnects) with zero extra dependencies or runtime overhead.
+
+### Fixed
+- **Hardware-Stable Monitor Profile Keys:** Monitor profiles in `zones.json` now use each display's normalized PnP hardware ID from `EnumDisplayDevicesW` (e.g. `MONITOR_GSM5B7F_0005_2560x1440`), falling back to `<device_name>_<width>x<height>` only when Windows does not expose a hardware ID.
+- **Automatic 3-Tier Profile Migration & Auto-Save:** When a monitor's key is missing, `Config::ensure_monitors` automatically migrates exact legacy `<device>_WxH` profiles, or inherits layouts and active selection from a disconnected profile matching the same hardware model prefix or resolution (preferring customized layouts over stock defaults). Migrated profiles are persisted immediately on startup and on live `WM_DISPLAYCHANGE` events while preserving malformed-JSON protection.
+
+---
+
 ## [v1.7.0] - 2026-12-05
 
 **Goal:** Harden Windows startup and process-launch security across all builds and introduce an opt-in hardened **Enterprise** binary target (`zonesnap-enterprise.exe` via `--features enterprise`) tailored for corporate code-signing and read-only deployment—with zero impact on runtime performance, idle RAM (~1–3 MB), or the single-folder portable ZoneSnap experience.
