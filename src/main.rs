@@ -521,7 +521,10 @@ impl DaemonState {
     fn handle_display_change(&mut self) {
         let monitors = enumerate_monitors();
         self.monitors = monitors.clone();
-        self.config.ensure_monitors(&monitors);
+        if self.config.ensure_monitors(&monitors) {
+            let _ = self.config.save();
+            self.last_config_mtime = config_modified_time();
+        }
         if self.overlay_session.is_none() && !self.overlay.is_visible() {
             cancel_overlay_idle_evict(self.daemon_hwnd);
             self.overlay.release_idle_buffers();

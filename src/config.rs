@@ -1,7 +1,7 @@
 use crate::hotkeys::HotkeySpec;
 use crate::monitor::MonitorInfo;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -415,6 +415,8 @@ impl Default for HotkeysConfig {
 #[serde(default)]
 pub struct MonitorProfile {
     pub device_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hardware_id: Option<String>,
     pub width: i32,
     pub height: i32,
     pub active_layout_index: usize,
@@ -425,6 +427,7 @@ impl Default for MonitorProfile {
     fn default() -> Self {
         Self {
             device_name: "DISPLAY".to_string(),
+            hardware_id: None,
             width: 1920,
             height: 1080,
             active_layout_index: 0,
@@ -537,10 +540,65 @@ pub struct ConfigLoadResult {
 }
 
 impl Config {
+    fn select_fallback_profile_key<'a>(
+        monitors: &'a BTreeMap<String, MonitorProfile>,
+        active_keys: &HashSet<String>,
+        active_legacy_keys: &HashSet<String>,
+        used_fallback_keys: &HashSet<String>,
+        width: i32,
+        height: i32,
+        model_prefix: Option<&str>,
+        stock_defaults: &[Layout],
+    ) -> Option<String> {
+        monitors
+            .iter()
+            .filter(|(ck, cp)| {
+                if active_keys.contains(*ck)
+                    || active_legacy_keys.contains(*ck)
+                    || used_fallback_keys.contains(*ck)
+                    || cp.width != width
+                    || cp.height != height
+                    || cp.layouts.is_empty()
+                {
+                    return false;
+                }
+                match model_prefix {
+                    Some(prefix) => {
+                        ck.starts_with(prefix)
+                            || cp
+                                .hardware_id
+                                .as_deref()
+                                .is_some_and(|id| id.starts_with(prefix))
+                    }
+                    None => true,
+                }
+            })
+            .max_by(|(ka, pa), (kb, pb)| {
+                let cust_a = pa.layouts != stock_defaults || pa.active_layout_index != 0;
+                let cust_b = pb.layouts != stock_defaults || pb.active_layout_index != 0;
+                (cust_a, pa.layouts.len(), ka.as_str()).cmp(&(
+                    cust_b,
+                    pb.layouts.len(),
+                    kb.as_str(),
+                ))
+            })
+            .map(|(k, _)| k.clone())
+    }
+
     pub fn ensure_monitors(&mut self, monitors: &[MonitorInfo]) -> bool {
         let mut changed = false;
+        let active_keys: HashSet<String> = monitors.iter().map(|m| m.profile_key()).collect();
+        let active_legacy_keys: HashSet<String> =
+            monitors.iter().map(|m| m.legacy_profile_key()).collect();
+        let mut used_fallback_keys: HashSet<String> = HashSet::new();
+        let stock_defaults = default_layouts();
+
         for m in monitors {
             let key = m.profile_key();
+            let legacy_key = m.legacy_profile_key();
+            let w = m.rc_monitor.width();
+            let h = m.rc_monitor.height();
+
             if let Some(prof) = self.monitors.get_mut(&key) {
                 if prof.layouts.is_empty() {
                     prof.layouts = default_layouts();
@@ -550,19 +608,101 @@ impl Config {
                     prof.active_layout_index = 0;
                     changed = true;
                 }
-            } else {
-                self.monitors.insert(
-                    key,
-                    MonitorProfile {
-                        device_name: m.device_name.clone(),
-                        width: m.rc_monitor.width(),
-                        height: m.rc_monitor.height(),
-                        active_layout_index: 0,
-                        layouts: default_layouts(),
-                    },
-                );
-                changed = true;
+                if prof.device_name != m.device_name {
+                    prof.device_name = m.device_name.clone();
+                    changed = true;
+                }
+                if prof.hardware_id.is_none() && m.hardware_id.is_some() {
+                    prof.hardware_id = m.hardware_id.clone();
+                    changed = true;
+                }
+                continue;
             }
+
+            // Priority 1: Migrate exact legacy device-name profile (<device>_WxH -> hardware key).
+            if legacy_key != key {
+                if let Some(mut prof) = self.monitors.remove(&legacy_key) {
+                    if prof.layouts.is_empty() {
+                        prof.layouts = default_layouts();
+                        prof.active_layout_index = 0;
+                    } else if prof.active_layout_index >= prof.layouts.len() {
+                        prof.active_layout_index = 0;
+                    }
+                    prof.device_name = m.device_name.clone();
+                    prof.hardware_id = m.hardware_id.clone();
+                    prof.width = w;
+                    prof.height = h;
+                    self.monitors.insert(key, prof);
+                    changed = true;
+                    continue;
+                }
+            }
+
+            // Priority 2: Inherit from disconnected profile sharing hardware model prefix + resolution.
+            let model_match = m.hardware_model_prefix().and_then(|prefix| {
+                Self::select_fallback_profile_key(
+                    &self.monitors,
+                    &active_keys,
+                    &active_legacy_keys,
+                    &used_fallback_keys,
+                    w,
+                    h,
+                    Some(&prefix),
+                    &stock_defaults,
+                )
+            });
+
+            // Priority 3: Inherit from disconnected profile with identical resolution (WxH).
+            let fallback_key = model_match.or_else(|| {
+                Self::select_fallback_profile_key(
+                    &self.monitors,
+                    &active_keys,
+                    &active_legacy_keys,
+                    &used_fallback_keys,
+                    w,
+                    h,
+                    None,
+                    &stock_defaults,
+                )
+            });
+
+            if let Some(src_key) = fallback_key {
+                if let Some(src_prof) = self.monitors.get(&src_key).cloned() {
+                    let active_idx = if src_prof.active_layout_index < src_prof.layouts.len() {
+                        src_prof.active_layout_index
+                    } else {
+                        0
+                    };
+                    self.monitors.insert(
+                        key,
+                        MonitorProfile {
+                            device_name: m.device_name.clone(),
+                            hardware_id: m.hardware_id.clone(),
+                            width: w,
+                            height: h,
+                            active_layout_index: active_idx,
+                            layouts: src_prof.layouts,
+                        },
+                    );
+                    used_fallback_keys.insert(src_key);
+                    changed = true;
+                    continue;
+                }
+            }
+
+            // Priority 4: Brand-new monitor.
+            self.monitors.insert(
+                key,
+                MonitorProfile {
+                    device_name: m.device_name.clone(),
+                    hardware_id: m.hardware_id.clone(),
+                    width: w,
+                    height: h,
+                    active_layout_index: 0,
+                    layouts: default_layouts(),
+                },
+            );
+            changed = true;
         }
         changed
     }
@@ -587,7 +727,9 @@ impl Config {
             match std::fs::read_to_string(path) {
                 Ok(raw) => match serde_json::from_str::<Config>(&raw) {
                     Ok(mut config) => {
-                        config.ensure_monitors(monitors);
+                        if config.ensure_monitors(monitors) {
+                            let _ = config.save_at(path);
+                        }
                         return ConfigLoadResult {
                             config,
                             parse_error: None,
@@ -681,6 +823,7 @@ mod tests {
             hmonitor: 1,
             device_name: r"\\.\DISPLAY1".to_string(),
             friendly_name: "Display 1".to_string(),
+            hardware_id: None,
             rc_monitor: Rect {
                 left: 0,
                 top: 0,
@@ -888,6 +1031,110 @@ mod tests {
 
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn ensure_monitors_migrates_legacy_key_and_inherits_fallbacks() {
+        let custom_layout = Layout {
+            name: "Split + Central Focus".to_string(),
+            mode: LayoutMode::CustomZones {
+                zones: vec![CustomZone::simple([0.15, 0.0, 0.85, 1.0])],
+            },
+        };
+
+        // Priority 1: Exact legacy key migration (<device>_WxH -> hardware key)
+        let mut cfg1 = Config::default();
+        let mut legacy_layouts = default_layouts();
+        legacy_layouts.push(custom_layout.clone());
+        cfg1.monitors.insert(
+            r"\\.\DISPLAY16_2560x1440".to_string(),
+            MonitorProfile {
+                device_name: r"\\.\DISPLAY16".to_string(),
+                hardware_id: None,
+                width: 2560,
+                height: 1440,
+                active_layout_index: 3,
+                layouts: legacy_layouts.clone(),
+            },
+        );
+        let mon_hw = MonitorInfo {
+            device_name: r"\\.\DISPLAY16".to_string(),
+            hardware_id: Some("MONITOR_GSM5B7F_0005".to_string()),
+            ..sample_monitor()
+        };
+        assert!(cfg1.ensure_monitors(&[mon_hw]));
+        assert!(!cfg1.monitors.contains_key(r"\\.\DISPLAY16_2560x1440"));
+        let migrated = cfg1
+            .monitors
+            .get("MONITOR_GSM5B7F_0005_2560x1440")
+            .expect("migrated hardware profile");
+        assert_eq!(migrated.active_layout_index, 3);
+        assert_eq!(migrated.layouts, legacy_layouts);
+        assert_eq!(migrated.hardware_id.as_deref(), Some("MONITOR_GSM5B7F_0005"));
+
+        // Priority 2: Same hardware model prefix + resolution (e.g. \0005 -> \0008)
+        let mut cfg2 = Config::default();
+        cfg2.monitors.insert(
+            "MONITOR_GSM5B7F_0005_2560x1440".to_string(),
+            MonitorProfile {
+                device_name: r"\\.\DISPLAY1".to_string(),
+                hardware_id: Some("MONITOR_GSM5B7F_0005".to_string()),
+                width: 2560,
+                height: 1440,
+                active_layout_index: 3,
+                layouts: legacy_layouts.clone(),
+            },
+        );
+        let mon_reinstalled = MonitorInfo {
+            device_name: r"\\.\DISPLAY16".to_string(),
+            hardware_id: Some("MONITOR_GSM5B7F_0008".to_string()),
+            ..sample_monitor()
+        };
+        assert!(cfg2.ensure_monitors(&[mon_reinstalled]));
+        let inherited = cfg2
+            .monitors
+            .get("MONITOR_GSM5B7F_0008_2560x1440")
+            .expect("model-prefix inherited profile");
+        assert_eq!(inherited.active_layout_index, 3);
+        assert_eq!(inherited.layouts, legacy_layouts);
+        assert!(cfg2.monitors.contains_key("MONITOR_GSM5B7F_0005_2560x1440"));
+
+        // Priority 3: Disconnected same-resolution fallback prefers customized over stock defaults
+        let mut cfg3 = Config::default();
+        cfg3.monitors.insert(
+            r"\\.\DISPLAY9_2560x1440".to_string(),
+            MonitorProfile {
+                device_name: r"\\.\DISPLAY9".to_string(),
+                hardware_id: None,
+                width: 2560,
+                height: 1440,
+                active_layout_index: 0,
+                layouts: default_layouts(),
+            },
+        );
+        cfg3.monitors.insert(
+            r"\\.\DISPLAY1_2560x1440".to_string(),
+            MonitorProfile {
+                device_name: r"\\.\DISPLAY1".to_string(),
+                hardware_id: None,
+                width: 2560,
+                height: 1440,
+                active_layout_index: 3,
+                layouts: legacy_layouts.clone(),
+            },
+        );
+        let mon_virtual_renumbered = MonitorInfo {
+            device_name: r"\\.\DISPLAY16".to_string(),
+            hardware_id: None,
+            ..sample_monitor()
+        };
+        assert!(cfg3.ensure_monitors(&[mon_virtual_renumbered]));
+        let res_inherited = cfg3
+            .monitors
+            .get(r"\\.\DISPLAY16_2560x1440")
+            .expect("resolution fallback profile");
+        assert_eq!(res_inherited.active_layout_index, 3);
+        assert_eq!(res_inherited.layouts, legacy_layouts);
     }
 
     #[cfg(feature = "enterprise")]

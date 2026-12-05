@@ -55,6 +55,7 @@ pub struct MonitorInfo {
     pub hmonitor: isize,
     pub device_name: String,
     pub friendly_name: String,
+    pub hardware_id: Option<String>,
     pub rc_monitor: Rect,
     pub rc_work: Rect,
     pub is_primary: bool,
@@ -63,14 +64,41 @@ pub struct MonitorInfo {
 }
 
 impl MonitorInfo {
-    /// Stable profile key combining device name and full monitor physical resolution.
-    pub fn profile_key(&self) -> String {
+    /// Legacy profile key combining Windows device name and physical resolution.
+    pub fn legacy_profile_key(&self) -> String {
         format!(
             "{}_{}x{}",
             self.device_name,
             self.rc_monitor.width(),
             self.rc_monitor.height()
         )
+    }
+
+    /// Stable profile key using hardware PnP monitor ID when available, falling back to device name.
+    pub fn profile_key(&self) -> String {
+        if let Some(hw) = &self.hardware_id {
+            if !hw.is_empty() {
+                return format!(
+                    "{}_{}x{}",
+                    hw,
+                    self.rc_monitor.width(),
+                    self.rc_monitor.height()
+                );
+            }
+        }
+        self.legacy_profile_key()
+    }
+
+    /// Return the `MONITOR_<MODEL>_` prefix if `hardware_id` identifies a PnP monitor model.
+    pub fn hardware_model_prefix(&self) -> Option<String> {
+        let hw = self.hardware_id.as_deref()?;
+        let rest = hw.strip_prefix("MONITOR_")?;
+        let (model, _instance) = rest.split_once('_')?;
+        if model.is_empty() {
+            None
+        } else {
+            Some(format!("MONITOR_{model}_"))
+        }
     }
 
     /// Human-friendly display label for tray menus and Settings dropdowns.
@@ -98,8 +126,47 @@ pub fn clean_device_label(device_name: &str) -> String {
     trimmed.to_string()
 }
 
-/// Query a friendly monitor name (e.g. `Display 1 — LG ULTRAGEAR`), falling back to `Display 1`.
-pub fn friendly_monitor_name(device_name: &str) -> String {
+fn sanitize_id_segment(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
+/// Normalize a Windows `DISPLAY_DEVICEW.DeviceID` string into a stable hardware monitor ID
+/// (e.g. `MONITOR\GSM5B7F\{guid}\0005` -> `MONITOR_GSM5B7F_0005`).
+pub fn normalize_monitor_hardware_id(raw_device_id: &str) -> Option<String> {
+    let trimmed = raw_device_id.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let parts: Vec<&str> = trimmed.split('\\').filter(|p| !p.is_empty()).collect();
+    if parts.len() >= 3 && parts[0].eq_ignore_ascii_case("MONITOR") {
+        let model = sanitize_id_segment(parts[1]);
+        let instance = sanitize_id_segment(parts[parts.len() - 1]);
+        if !model.is_empty() && !instance.is_empty() {
+            return Some(format!("MONITOR_{model}_{instance}"));
+        }
+    } else if parts.len() >= 2 && parts[0].eq_ignore_ascii_case("MONITOR") {
+        let model = sanitize_id_segment(parts[1]);
+        if !model.is_empty() {
+            return Some(format!("MONITOR_{model}"));
+        }
+    }
+    let joined: Vec<String> = parts
+        .into_iter()
+        .map(sanitize_id_segment)
+        .filter(|p| !p.is_empty())
+        .collect();
+    if joined.is_empty() {
+        None
+    } else {
+        Some(joined.join("_"))
+    }
+}
+
+/// Query friendly monitor name and normalized PnP hardware ID from `EnumDisplayDevicesW`.
+fn query_display_device_metadata(device_name: &str) -> (String, Option<String>) {
     let base = clean_device_label(device_name);
     let w_dev: Vec<u16> = device_name
         .encode_utf16()
@@ -109,22 +176,40 @@ pub fn friendly_monitor_name(device_name: &str) -> String {
     dd.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as u32;
     let ok = unsafe { EnumDisplayDevicesW(PCWSTR(w_dev.as_ptr()), 0, &mut dd, 0) };
     if ok.as_bool() {
-        let len = dd
+        let str_len = dd
             .DeviceString
             .iter()
             .position(|&c| c == 0)
             .unwrap_or(dd.DeviceString.len());
-        let model = String::from_utf16_lossy(&dd.DeviceString[..len])
+        let model = String::from_utf16_lossy(&dd.DeviceString[..str_len])
             .trim()
             .to_string();
-        if !model.is_empty()
+        let friendly = if !model.is_empty()
             && !model.eq_ignore_ascii_case("Generic PnP Monitor")
             && !model.eq_ignore_ascii_case("Generic Non-PnP Monitor")
         {
-            return format!("{base} — {model}");
-        }
+            format!("{base} — {model}")
+        } else {
+            base
+        };
+
+        let id_len = dd
+            .DeviceID
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(dd.DeviceID.len());
+        let raw_id = String::from_utf16_lossy(&dd.DeviceID[..id_len]);
+        let hardware_id = normalize_monitor_hardware_id(&raw_id);
+        (friendly, hardware_id)
+    } else {
+        (base, None)
     }
-    base
+}
+
+/// Query a friendly monitor name (e.g. `Display 1 — LG ULTRAGEAR`), falling back to `Display 1`.
+#[allow(dead_code)]
+pub fn friendly_monitor_name(device_name: &str) -> String {
+    query_display_device_metadata(device_name).0
 }
 
 fn query_monitor_info(hmonitor: HMONITOR) -> Option<MonitorInfo> {
@@ -153,11 +238,12 @@ fn query_monitor_info(hmonitor: HMONITOR) -> Option<MonitorInfo> {
     }
 
     const MONITORINFOF_PRIMARY_FLAG: u32 = 1;
-    let friendly_name = friendly_monitor_name(&device_name);
+    let (friendly_name, hardware_id) = query_display_device_metadata(&device_name);
     Some(MonitorInfo {
         hmonitor: hmonitor.0 as isize,
         device_name,
         friendly_name,
+        hardware_id,
         rc_monitor: Rect::from_win32(mi.monitorInfo.rcMonitor),
         rc_work: Rect::from_win32(mi.monitorInfo.rcWork),
         is_primary: (mi.monitorInfo.dwFlags & MONITORINFOF_PRIMARY_FLAG) != 0,
@@ -231,5 +317,49 @@ mod tests {
         let primary = monitors.iter().find(|m| m.is_primary).unwrap_or(&monitors[0]);
         let found = monitor_from_point(primary.rc_work.left + 10, primary.rc_work.top + 10);
         assert!(found.is_some());
+    }
+
+    #[test]
+    fn normalize_hardware_id_and_stable_profile_key() {
+        assert_eq!(
+            normalize_monitor_hardware_id(
+                r"MONITOR\GSM5B7F\{4d36e96e-e325-11ce-bfc1-08002be10318}\0005"
+            ).as_deref(),
+            Some("MONITOR_GSM5B7F_0005")
+        );
+        assert_eq!(
+            normalize_monitor_hardware_id(
+                r"MONITOR\GSM5B7F\{4d36e96e-e325-11ce-bfc1-08002be10318}\0006"
+            ).as_deref(),
+            Some("MONITOR_GSM5B7F_0006")
+        );
+        assert_eq!(
+            normalize_monitor_hardware_id(r"MONITOR\DELA123").as_deref(),
+            Some("MONITOR_DELA123")
+        );
+        assert_eq!(normalize_monitor_hardware_id("   "), None);
+
+        let mon1 = MonitorInfo {
+            hmonitor: 1,
+            device_name: r"\\.\DISPLAY1".to_string(),
+            friendly_name: "Display 1".to_string(),
+            hardware_id: Some("MONITOR_GSM5B7F_0005".to_string()),
+            rc_monitor: Rect { left: 0, top: 0, right: 2560, bottom: 1440 },
+            rc_work: Rect { left: 0, top: 0, right: 2560, bottom: 1400 },
+            is_primary: true,
+            dpi_x: 96,
+            dpi_y: 96,
+        };
+        let mon16 = MonitorInfo {
+            device_name: r"\\.\DISPLAY16".to_string(),
+            ..mon1.clone()
+        };
+        assert_eq!(mon1.profile_key(), "MONITOR_GSM5B7F_0005_2560x1440");
+        assert_eq!(mon1.profile_key(), mon16.profile_key());
+        assert_eq!(mon16.legacy_profile_key(), r"\\.\DISPLAY16_2560x1440");
+        assert_eq!(
+            mon16.hardware_model_prefix().as_deref(),
+            Some("MONITOR_GSM5B7F_")
+        );
     }
 }
