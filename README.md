@@ -295,14 +295,14 @@ cargo test --locked
 cargo build --release --locked
 ```
 
-The standalone GUI executable is written to `target\release\zonesnap.exe` (statically linking the MSVC CRT via `.cargo/config.toml`). Pushing a version tag (e.g. `v1.7.0`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) to run `cargo test --locked`, build the **Home** `zonesnap.exe`, extract release notes from [CHANGELOG.md](CHANGELOG.md), and publish a GitHub Release automatically.
+The standalone GUI executable is written to `target\release\zonesnap.exe` (statically linking the MSVC CRT via `.cargo/config.toml`). Pushing a version tag (e.g. `v1.7.0`) triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) to run `cargo test --locked`, build `zonesnap.exe`, extract release notes from [CHANGELOG.md](CHANGELOG.md), and publish a GitHub Release automatically.
 
 </details>
 
 <details>
 <summary><strong>Enterprise &amp; Business Deployment (Hardened Build)</strong></summary>
 
-For corporate environments where `zonesnap.exe` is reviewed by InfoSec, signed with an internal code-signing certificate, and deployed to standard-user workstations, build the dedicated **Enterprise** profile using `--features enterprise`.
+For corporate environments where `zonesnap-enterprise.exe` is reviewed by InfoSec, signed with an internal code-signing certificate, and deployed to standard-user workstations, build the dedicated **Enterprise** profile using `--features enterprise --bin zonesnap-enterprise`.
 
 #### How to Build for Enterprise
 
@@ -310,21 +310,21 @@ Requires the Rust toolchain (`x86_64-pc-windows-msvc`) and Visual Studio C++ Bui
 
 ```powershell
 # 1. Verify tests against the locked dependency graph
-cargo test --locked --features enterprise
+cargo test --locked --features enterprise --bin zonesnap-enterprise
 
 # 2. Build the hardened Enterprise release binary
-cargo build --release --locked --features enterprise
+cargo build --release --locked --features enterprise --bin zonesnap-enterprise
 ```
 
-The compiled standalone executable is written to `target\release\zonesnap.exe` (shown as `v1.7.0 (Enterprise)` in **About & Credits** and `ZoneSnap — Enterprise Windows Window Manager` in PE FileDescription metadata). Sign this binary internally with your organization's certificate and deploy it to a read-only, Admin-protected directory such as `C:\Program Files\ZoneSnap\zonesnap.exe`.
+The compiled standalone executable is written to `target\release\zonesnap-enterprise.exe` (shown as `v1.7.0 (Enterprise)` in **About & Credits** and `ZoneSnap — Enterprise Windows Window Manager` in PE FileDescription metadata). Sign this binary internally with your organization's certificate and deploy it to a read-only, Admin-protected directory such as `C:\Program Files\ZoneSnap\zonesnap-enterprise.exe`.
 
-> **Note:** Pre-built GitHub Releases publish the **Home** build only. Organizations should build the Enterprise binary directly from a pinned commit using `--locked` so every dependency matches the audited `Cargo.lock`.
+> **Note:** Pre-built GitHub Releases publish the standard `zonesnap.exe` build only. Organizations should build `zonesnap-enterprise.exe` directly from a pinned commit using `--locked` so every dependency matches the audited `Cargo.lock`.
 
-#### Why Use the Enterprise Build Instead of the Home Build at Work?
+#### Why Use ZoneSnap Enterprise at Work?
 
-Both builds share the exact same window-snapping engine, zero external DLLs, ~1–3 MB idle RAM, and zero network/telemetry footprint, while the Enterprise build removes privilege-escalation and EDR-friction surfaces that businesses typically disallow:
+Both builds share the exact same window-snapping engine, zero external DLLs, ~1–3 MB idle RAM, and zero network/telemetry footprint, while ZoneSnap Enterprise removes privilege-escalation and EDR-friction surfaces that businesses typically disallow:
 
-| Capability / Security Property | Home Build (Default) | Enterprise Build (`--features enterprise`) |
+| Capability / Security Property | ZoneSnap (Default) | ZoneSnap Enterprise (`--features enterprise`) |
 | --- | --- | --- |
 | **Performance, idle RAM (~1–3 MB), snapping & Visual Editor** | Full | Identical (zero overhead) |
 | **Network, telemetry, auto-updater, Registry writes** | None | None |
