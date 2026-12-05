@@ -35,6 +35,12 @@ jobs:
       - name: Run unit tests
         run: cargo test --locked
 
+      - name: Run unit tests (Enterprise)
+        run: cargo test --locked --features enterprise
+
+      - name: Verify Enterprise release build compiles
+        run: cargo check --release --locked --features enterprise
+
       - name: Build optimized release binary
         run: cargo build --release --locked
 

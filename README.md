@@ -156,7 +156,7 @@ Windows already has basic window snapping, and tools like PowerToys FancyZones a
   ```powershell
   Get-FileHash -Algorithm SHA256 .\zonesnap.exe
   ```
-- **Where are my settings saved?** Always in `zones.json`, in the same folder as `zonesnap.exe`.
+- **Where are my settings saved?** Always in `zones.json`, in the same folder as `zonesnap.exe` (or `%APPDATA%\ZoneSnap\zones.json` in Enterprise builds).
 - **How do I cleanly remove ZoneSnap (and any startup entry)?** If you turned on **Start with Windows**, switch it back to **Off** under **Appearance & Behavior** before deleting `zonesnap.exe` and `zones.json`. If you already deleted `zonesnap.exe`, open `Win + R` → `shell:startup` and delete `ZoneSnap.lnk` (for Standard mode), or run `schtasks /Delete /TN "ZoneSnap" /F` in an Administrator terminal (for Administrator mode).
 
 ---
@@ -331,13 +331,14 @@ Both builds share the exact same window-snapping engine, zero external DLLs, ~1�
 | **Administrator (Task Scheduler) Startup & UAC `runas` helper** | Included (opt-in) | **Compiled out completely** |
 | **`schtasks.exe` subprocess & `--startup-admin-*` CLI flags** | Included (hardened) | **Compiled out completely** |
 | **Standard (Startup Folder) `shell:startup` shortcut** | Included (opt-in) | Included (opt-in, standard-user only) |
-| **Read-only `Program Files` install (`%APPDATA%\ZoneSnap\zones.json` fallback)** | Strictly beside `.exe` | **Automatic fallback when `.exe` folder is read-only** |
+| **`zones.json` location** | Strictly beside `.exe` | **Always `%APPDATA%\ZoneSnap\zones.json`** |
+| **Application manifest & Registry APIs** | Explicit `asInvoker`, zero Registry writes | **Explicit `asInvoker`, zero Registry writes** |
 | **Signed-binary / EDR risk profile** | May trigger EDR alerts if Admin Startup is used | Minimal — no elevation or scheduled-task code in binary |
 
 Key benefits for business approval & InfoSec review:
-- **No elevated persistence or signed-binary abuse surface:** Completely removes Task Scheduler registration, `ShellExecuteExW("runas")`, `schtasks.exe` execution, and `--startup-admin-*` flags from the compiled binary—preventing elevated scheduled tasks from ever pointing at user-writable paths and eliminating common EDR persistence alerts.
-- **Safe read-only deployment:** IT/MDM can install the signed binary into `C:\Program Files\ZoneSnap\` (read-only for standard users) so non-admin processes cannot tamper with the executable, while each user's `zones.json` automatically saves to `%APPDATA%\ZoneSnap\zones.json` (and still works portably beside `zonesnap.exe` if run from a writable folder).
-- **Transparent Win32 APIs for SOC/EDR allowlisting:** ZoneSnap has zero networking/socket code, is **not** a keylogger (`WH_KEYBOARD_LL` passes all normal typing straight through when idle and never logs, buffers, or translates keystrokes), and uses `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` strictly for app exclusion rules and UIPI elevation checks.
+- **No elevated persistence or signed-binary abuse surface:** Completely removes Task Scheduler registration, `ShellExecuteExW("runas")`, `schtasks.exe` execution, and `--startup-admin-*` flags from the compiled binary, and embeds an explicit `asInvoker` (`uiAccess="false"`) manifest—preventing elevated scheduled tasks from ever pointing at user-writable paths and eliminating common EDR persistence alerts.
+- **Safe read-only deployment:** IT/MDM can install the signed binary into `C:\Program Files\ZoneSnap\` (read-only for standard users) so non-admin processes cannot tamper with the executable. Enterprise builds **always** store each user's settings in `%APPDATA%\ZoneSnap\zones.json` and never probe or write to `Program Files`.
+- **Transparent Win32 APIs for SOC/EDR allowlisting:** ZoneSnap has zero networking/socket code, zero Windows Registry API calls or writes, is **not** a keylogger (`WH_KEYBOARD_LL` passes all normal typing straight through when idle and never logs, buffers, or translates keystrokes), and uses `OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION)` strictly for app exclusion rules and UIPI elevation checks.
 
 </details>
 
