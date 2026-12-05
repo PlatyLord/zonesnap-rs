@@ -498,53 +498,27 @@ pub fn config_path() -> io::Result<PathBuf> {
 }
 
 #[cfg(feature = "enterprise")]
-fn is_dir_writable(dir: &Path) -> bool {
-    let probe = dir.join(format!(".zonesnap_write_probe_{}.tmp", std::process::id()));
-    match std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&probe)
-    {
-        Ok(f) => {
-            drop(f);
-            let _ = std::fs::remove_file(&probe);
-            true
-        }
-        Err(_) => false,
-    }
+fn resolve_enterprise_config_path(appdata_dir: Option<&Path>) -> io::Result<PathBuf> {
+    appdata_dir
+        .map(|appdata| appdata.join("ZoneSnap").join("zones.json"))
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "could not resolve Roaming AppData directory",
+            )
+        })
 }
 
-#[cfg(feature = "enterprise")]
-fn resolve_enterprise_config_path(
-    exe_dir: &Path,
-    exe_dir_writable: bool,
-    appdata_dir: Option<&Path>,
-) -> PathBuf {
-    if exe_dir_writable {
-        exe_dir.join("zones.json")
-    } else if let Some(appdata) = appdata_dir {
-        appdata.join("ZoneSnap").join("zones.json")
-    } else {
-        exe_dir.join("zones.json")
-    }
-}
-
-/// Resolve `zones.json` beside `zonesnap.exe` when writable, or fall back to
-/// `%APPDATA%\ZoneSnap\zones.json` when installed in a read-only location (e.g. `Program Files`).
-/// Cached once per process for zero runtime overhead.
+/// Resolve `zones.json` deterministically to `%APPDATA%\ZoneSnap\zones.json`
+/// for Enterprise deployments (cached once per process for zero runtime overhead).
 #[cfg(feature = "enterprise")]
 pub fn config_path() -> io::Result<PathBuf> {
     static CACHED_PATH: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     if let Some(p) = CACHED_PATH.get() {
         return Ok(p.clone());
     }
-    let exe = std::env::current_exe()?;
-    let dir = exe
-        .parent()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "executable has no parent dir"))?;
-    let writable = is_dir_writable(dir);
     let appdata = crate::startup::roaming_appdata_dir();
-    let resolved = resolve_enterprise_config_path(dir, writable, appdata.as_deref());
+    let resolved = resolve_enterprise_config_path(appdata.as_deref())?;
     let _ = CACHED_PATH.set(resolved.clone());
     Ok(resolved)
 }
@@ -918,20 +892,12 @@ mod tests {
 
     #[cfg(feature = "enterprise")]
     #[test]
-    fn enterprise_config_path_falls_back_to_appdata_when_exe_dir_read_only() {
-        let pf = Path::new(r"C:\Program Files\ZoneSnap");
+    fn enterprise_config_path_uses_roaming_appdata() {
         let appdata = Path::new(r"C:\Users\Alice\AppData\Roaming");
         assert_eq!(
-            resolve_enterprise_config_path(pf, false, Some(appdata)),
+            resolve_enterprise_config_path(Some(appdata)).expect("appdata path"),
             PathBuf::from(r"C:\Users\Alice\AppData\Roaming\ZoneSnap\zones.json")
         );
-        assert_eq!(
-            resolve_enterprise_config_path(pf, true, Some(appdata)),
-            PathBuf::from(r"C:\Program Files\ZoneSnap\zones.json")
-        );
-        assert_eq!(
-            resolve_enterprise_config_path(pf, false, None),
-            PathBuf::from(r"C:\Program Files\ZoneSnap\zones.json")
-        );
+        assert!(resolve_enterprise_config_path(None).is_err());
     }
 }

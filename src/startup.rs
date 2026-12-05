@@ -2,8 +2,6 @@ use std::ffi::c_void;
 #[cfg(not(feature = "enterprise"))]
 use std::io::Write;
 #[cfg(not(feature = "enterprise"))]
-use std::os::windows::fs::OpenOptionsExt;
-#[cfg(not(feature = "enterprise"))]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -52,8 +50,6 @@ pub const ARG_ADMIN_DISABLE: &str = "--startup-admin-disable";
 
 #[cfg(not(feature = "enterprise"))]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-#[cfg(not(feature = "enterprise"))]
-const FILE_SHARE_READ: u32 = 0x0000_0001;
 #[cfg(not(feature = "enterprise"))]
 static TEMP_XML_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -189,15 +185,15 @@ pub fn is_valid_windows_user_id(s: &str) -> bool {
         c.is_control()
             || matches!(
                 c,
-                '<' | '>' | '&' | '"' | '\'' | '/' | ':' | '*' | '?' | '|' | ';'
+                '<' | '>' | '"' | '/' | ':' | '*' | '?' | '|' | ';' | '[' | ']'
             )
     }) {
         return false;
     }
     let parts: Vec<&str> = trimmed.split('\\').collect();
     match parts.as_slice() {
-        [user] => !user.is_empty(),
-        [domain, user] => !domain.is_empty() && !user.is_empty(),
+        [user] => !user.trim().is_empty(),
+        [domain, user] => !domain.trim().is_empty() && !user.trim().is_empty(),
         _ => false,
     }
 }
@@ -414,7 +410,12 @@ pub fn write_shortcut(lnk_path: &Path, target_exe: &Path) -> Result<(), String> 
 
     let w_target = to_wide_null(&target_str);
     let w_dir = to_wide_null(&work_dir_str);
-    let w_desc = to_wide_null("ZoneSnap — Portable Window Manager");
+    let desc = if cfg!(feature = "enterprise") {
+        "ZoneSnap — Enterprise Windows Window Manager"
+    } else {
+        "ZoneSnap — Portable Window Manager"
+    };
+    let w_desc = to_wide_null(desc);
     let w_lnk = to_wide_null(&lnk_str);
 
     unsafe {
@@ -512,7 +513,7 @@ pub fn query_admin_task_target() -> Option<PathBuf> {
 }
 
 #[cfg(not(feature = "enterprise"))]
-fn create_secure_temp_xml(bytes: &[u8]) -> Result<(PathBuf, std::fs::File), String> {
+fn create_secure_temp_xml(bytes: &[u8]) -> Result<PathBuf, String> {
     let base_dir = windows_dir()
         .map(|d| d.join("Temp"))
         .filter(|d| d.is_dir())
@@ -538,18 +539,7 @@ fn create_secure_temp_xml(bytes: &[u8]) -> Result<(PathBuf, std::fs::File), Stri
                     let _ = std::fs::remove_file(&candidate);
                     return Err(format!("Failed to write temporary task XML: {e}"));
                 }
-                drop(f);
-                // Hold a read-only FILE_SHARE_READ handle while schtasks.exe imports the XML so
-                // no other process can modify or replace the file between write and execution.
-                let read_lock = std::fs::OpenOptions::new()
-                    .read(true)
-                    .share_mode(FILE_SHARE_READ)
-                    .open(&candidate)
-                    .map_err(|e| {
-                        let _ = std::fs::remove_file(&candidate);
-                        format!("Failed to lock temporary task XML: {e}")
-                    })?;
-                return Ok((candidate, read_lock));
+                return Ok(candidate);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(format!("Failed to create temporary task XML: {e}")),
@@ -571,7 +561,7 @@ pub fn install_admin_task_direct(exe_path: &Path, user_id: &str) -> Result<(), S
     for unit in xml.encode_utf16() {
         bytes.extend_from_slice(&unit.to_le_bytes());
     }
-    let (temp_xml, read_lock) = create_secure_temp_xml(&bytes)?;
+    let temp_xml = create_secure_temp_xml(&bytes)?;
 
     let temp_str = temp_xml.to_string_lossy().into_owned();
     let result = Command::new(schtasks)
@@ -579,7 +569,6 @@ pub fn install_admin_task_direct(exe_path: &Path, user_id: &str) -> Result<(), S
         .creation_flags(CREATE_NO_WINDOW)
         .output();
 
-    drop(read_lock);
     let _ = std::fs::remove_file(&temp_xml);
 
     let out = result.map_err(|e| format!("Failed to launch schtasks.exe: {e}"))?;
@@ -816,13 +805,15 @@ mod tests {
         );
 
         assert!(is_valid_windows_user_id("Tom"));
-        assert!(is_valid_windows_user_id(r"CORP\Alice"));
+        assert!(is_valid_windows_user_id("O'Connor"));
+        assert!(is_valid_windows_user_id(r"R&D\Alice"));
         assert!(is_valid_windows_user_id("alice@corp.example"));
         assert!(!is_valid_windows_user_id(""));
         assert!(!is_valid_windows_user_id(r"C:\Evil\payload.exe"));
         assert!(!is_valid_windows_user_id(r"A\B\C"));
         assert!(!is_valid_windows_user_id("user<tag>"));
         assert!(!is_valid_windows_user_id("user\nnewline"));
+        assert!(!is_valid_windows_user_id("user;cmd"));
     }
 
     #[cfg(not(feature = "enterprise"))]

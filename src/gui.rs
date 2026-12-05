@@ -71,6 +71,7 @@ fn open_config_folder() -> Result<(), String> {
     if path.exists() {
         cmd.raw_arg(format!("/select,\"{}\"", path.display()));
     } else if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
         cmd.arg(parent);
     }
     cmd.spawn()
@@ -2714,7 +2715,7 @@ impl SettingsApp {
                                 ui.label(egui::RichText::new(&path_str).monospace().small());
                                 ui.add_space(2.0);
                                 let portability_desc = if cfg!(feature = "enterprise") {
-                                    "Enterprise build: zero external DLL dependencies, zero Windows Registry writes, elevated Task Scheduler startup compiled out, and automatic %APPDATA% fallback for read-only installs."
+                                    "Enterprise build: zero external DLL dependencies, zero Windows Registry writes, elevated Task Scheduler startup compiled out, and settings always stored in %APPDATA%\\ZoneSnap\\zones.json."
                                 } else {
                                     "Zero installer, zero external DLL dependencies, and zero Windows Registry writes (Windows startup integration is strictly opt-in)."
                                 };

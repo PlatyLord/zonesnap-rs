@@ -1758,12 +1758,11 @@ fn main() {
     if args.get(1).map(String::as_str) == Some(startup::ARG_ADMIN_ENABLE) {
         let code = match std::env::current_exe() {
             Ok(exe) => {
-                let user_id = args
-                    .get(2)
-                    .map(String::as_str)
-                    .filter(|u| startup::is_valid_windows_user_id(u))
-                    .map(str::to_string)
-                    .unwrap_or_else(startup::current_user_id);
+                let user_id = match args.get(2) {
+                    Some(u) if startup::is_valid_windows_user_id(u) => u.clone(),
+                    Some(_) => std::process::exit(1),
+                    None => startup::current_user_id(),
+                };
                 match startup::install_admin_task_direct(&exe, &user_id) {
                     Ok(()) => 0,
                     Err(_) => 1,
